@@ -4,7 +4,7 @@
 **GitHub Repository:** https://github.com/soldsawn/ps5-gta6-rawaim  
 **Latest Release:** https://github.com/soldsawn/ps5-gta6-rawaim/releases/latest  
 **Target Title / Version:** Grand Theft Auto VI (`PPSA38500`, `v01.002.001`)  
-**`VI-Patch` Compatibility:** Fully disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`); works simultaneously with 60 FPS + First-Person patches.
+**`VI-Patch` Compatibility:** Fully disjoint from **all** `VI-Patch` options (`src/caves.map`) and `LPZ-Framegen v1.3.2+` (`.eh_frame`).
 
 ---
 
@@ -55,8 +55,8 @@ Unpacked from decrypted fSELF `eboot.bin` using `tools/unpack_fself.py` into `<r
 | `PROMPT_SRC1` / `PROMPT_SRC2` | `0x0d7b6674` / `0x0d7b6678` | Active prompt source (`0x00300f01` / `0x00301301`, `dev_idx=1`); PS5 UI has no PC icon atlas |
 
 ### Free Memory Used (Zero Conflicts)
-* **Camera Code Cave:** `0x08f6a000 .. 0x08f6b000` (4 KiB all-zero `.text` padding; 184 bytes used). Completely disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`).
-* **Pad Hook Code Cave (`gyro`):** `0x08f6a200` (119 bytes, inside the same `0x08f6a000..0x08f6b000` padding).
+* **Camera Code Cave:** `0x08f6b400 .. 0x08f6b4b8` (inside the verified-free `.text` gap `0x08f6b3b1..0x08f6b700`; 184 bytes used). Completely disjoint from **all** `VI-Patch` options (`src/caves.map`) and `LPZ-Framegen v1.3.2+` (`.eh_frame`).
+* **Pad Code Cave (`gyro`):** `0x08f6b500 .. 0x08f6b577` (119 bytes, inside the same `0x08f6b3b1..0x08f6b700` gap).
 * **Shared `.bss` State:**
   * `0x0e7c2100` (`RawAimState`, 48 bytes) & `0x0e7c2130` (`GyroPadState`, 44 bytes) — both inside the verified 0-xref `.bss` gap `0x0e7c20a8..0x0e7c217b`.
 
@@ -66,7 +66,7 @@ Unpacked from decrypted fSELF `eboot.bin` using `tools/unpack_fself.py` into `<r
   * `+0x0c`: `quat` (`float[4]`, unit quaternion)
   * `+0x1c`: `gravity / accel` (`float[3]`, ~1.0 G vector; `gravity[0]` = left/right tilt for steering)
   * `+0x28`: `gyro / angularVelocity` (`float[3]`, rad/s: `[0]` pitch, `[1]` yaw, `[2]` roll)
-* **Pad Hook Cave (`0x08f6a200`, 119 bytes):** Preserves 16-byte stack alignment (`push rsi; push rdi; sub rsp, 8; call 0x8f67390; add rsp, 8; pop rdi; pop rsi`), uses integer-only registers (`rcx`/`rdx`, no XMM/YMM), snapshots `GyroPadState` to `0x0e7c2130`, and overrides `ScePadData.leftStick.x` when `steer_active != 0` and the physical left stick is centered (`104..152`).
+* **Pad Hook Cave (`0x08f6b500`, 119 bytes):** Preserves 16-byte stack alignment (`push rsi; push rdi; sub rsp, 8; call 0x8f67390; add rsp, 8; pop rdi; pop rsi`), uses integer-only registers (`rcx`/`rdx`, no XMM/YMM), snapshots `GyroPadState` to `0x0e7c2130`, and overrides `ScePadData.leftStick.x` when `steer_active != 0` and the physical left stick is centered (`104..152`).
 
 ---
 
@@ -97,7 +97,7 @@ typedef struct {
   * `[rbx + 0x3c0]` (`float`): stick magnitude (`1.0f` when mouse moved so `[rbx+0x90]` & `[rbx+0x94]` update natively).
 * Multi-camera blend handling: during hipfire ↔ ADS (~0.5 s), both cameras update in the same frame (`g_camTimeMs`). Caching `frame_dyaw`/`frame_dpitch` keyed by `last_time == g_camTimeMs` ensures every camera updated in that frame receives the exact same delta.
 
-### Cave Assembly (`0x08f6a000`, 184 bytes)
+### Cave Assembly (`0x08f6b400`, 184 bytes)
 ```asm
 .intel_syntax noprefix
 .global _start
@@ -170,10 +170,10 @@ _start:
 ```
 Assemble & verify in WSL:
 ```bash
-as cave.s -o cave.o && ld -Ttext=0x8f6a000 --oformat=binary \
+as cave.s -o cave.o && ld -Ttext=0x8f6b400 --oformat=binary \
   --defsym g_rawaim_state=0xe7c2100 --defsym g_camtime_ms=0xe799610 \
   --defsym g_hook_ret=0x4b97490 cave.o -o cave.bin
-objdump -D -b binary -m i386:x86-64 -M intel --adjust-vma=0x8f6a000 cave.bin
+objdump -D -b binary -m i386:x86-64 -M intel --adjust-vma=0x8f6b400 cave.bin
 ```
 
 ---
@@ -209,13 +209,15 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
 
 ## 5. Roadmap / TODO
 
-### Unreleased (on `main`, pending PS5 hardware test)
+### Released in `v1.2.2`
 * **PR #5 (Fixes Issue #3 — `F7` Stick Mode Arrow Keys):**
   * In `F7` Stick Mode (`e->arrows_rs`), arrow keys hold the Right Stick at full tilt (`127` cardinal, `90` diagonal) while pressed, overriding the mouse only while held and skipping their normal D-pad binding for lockpicking/hotwiring minigames; mouse aiming in Stick Mode is unchanged.
 * **PR #6 (`F6` Automatic DualSense Switching):**
   * `F6` resume and payload startup automatically disconnect a physical DualSense via `sceMbusDisconnectDevice` inside `SceShellUI` (`shellui_pad_disconnect_ds_range` + klog `DEVICE_ADDED` battery ID capture), then recreate the virtual DualSense so manual 10s PS-button power-off is no longer required; ignores `F6` until the virtual DualSense has been created (`g_vda_ever`).
 * **`ps5-gta6-gyro.elf` Aim Feel Upgrade (`gyro/ps5_gta6_gyro.c`):**
   * Added **World-Space** gravity-projected yaw (`yaw_mode = 3`, new default), 4-sample **Soft Tiered Smoothing** (`gyro_smooth`, default `0.15 rad/s`), and a `60 ms` `L2` ADS settle guard.
+* **Full `VI-Patch` & `LPZ-Framegen v1.3.2+` Compatibility (`kbm_gta6_rawaim.c`, `ps5_gta6_gyro.c`):**
+  * Relocated camera cave to `0x08f6b400` (184B) and gyro pad cave to `0x08f6b500` (119B) inside the verified-free `.text` gap `0x08f6b3b1..0x08f6b700`, and added `cave_slot_ok()` so attach aborts cleanly instead of overwriting any occupied cave.
 
 ### Released in `v1.2.1`
 * **Fix Issue #2 (`F6` Pause / DualSense Switching — `kbm_bridge.c/.h`, `apply_to_ghostcontrol.py`, `test_patch.py`):**
@@ -247,8 +249,8 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
 
 ### Next TODOs
 0. **Compatibility & Open Leads:**
-   * **`LPZ-Framegen` conflict (Resolved upstream in `LPZ-Framegen v1.3.2`, 2026-12-03):** Verified in `Lilpez/LPZ-Framegen` (`source/shared/ehcave.h`, `source/boot3/cave.h`, `source/mihawk/main.c`) that `v1.3.2+` moved all code caves out of `.text` (`0x8F69300..0x8F6C000`) into `.eh_frame`, with `.bss` state at `0xE7C6F80` and hooks at `0x851e0d5` / `0x852213b` — zero overlap with our caves (`0x08f6a000`, `0x08f6a200`), hooks (`0x04b97483`, `0x084123fd`), or `.bss` (`0x0e7c2100..0x0e7c215c`). Earlier crashes were from `LPZ-Framegen <= v1.3.1`.
-   * **`VI-Patch` `caves.map` coexistence note:** Verified in `ZiZc3/VI-Patch` (`src/caves.map`) that our `.bss` (`0x0e7c2100..0x0e7c215c`) is disjoint from `VI-Patch` (`0xE7C5500..0xE7C8000`), and `VI-Patch` 60 FPS / First-Person / Gyro (`own` block `0xE800000`) do not overlap our caves. However, `0x08f6a000..0x08f6a0b7` overlaps `VI-Patch` optional `No clothing` (`0x8F6A000..0x8F6A1F5`), and our gyro pad cave `0x08f6a200..0x08f6a277` overlaps `Ultrawide` (`0x8F6A220..0x8F6A26C`) and `FOV` (`0x8F6A270..0x8F6A39E`). Relocating our caves (e.g., to `.eh_frame` or a free `caves.map` gap) can be done when PS5 hardware is available to test.
+   * **`LPZ-Framegen` conflict (Resolved upstream in `LPZ-Framegen v1.3.2`, 2026-12-03):** Verified in `Lilpez/LPZ-Framegen` (`source/shared/ehcave.h`, `source/boot3/cave.h`, `source/mihawk/main.c`) that `v1.3.2+` moved all code caves out of `.text` (`0x8F69300..0x8F6C000`) into `.eh_frame`, with `.bss` state at `0xE7C6F80` and hooks at `0x851e0d5` / `0x852213b` — zero overlap with our caves (`0x08f6b400`, `0x08f6b500`), hooks (`0x04b97483`, `0x084123fd`), or `.bss` (`0x0e7c2100..0x0e7c215c`). Earlier crashes were from `LPZ-Framegen <= v1.3.1`.
+   * **`VI-Patch` `caves.map` coexistence (Resolved in `v1.2.2`):** Earlier `0x08f6a000`/`0x08f6a200` caves overlapped `VI-Patch`'s optional `No clothing` (`0x8F6A000..0x8F6A1F5`), `Ultrawide` (`0x8F6A220..0x8F6A26C`), and `FOV` (`0x8F6A270..0x8F6A39E`). Relocating to `0x08f6b400` / `0x08f6b500` (inside `0x8F6B3B1..0x8F6B700`, verified all-zero in `eboot.elf`) makes our mod 100% disjoint from **all** `VI-Patch` options (`src/caves.map`) as well as `LPZ-Framegen v1.3.2+`.
    * **Right-stick float hook (unverified at runtime):** `CPad::Update` stores the processed right stick at `0x08412d39` (`vmovlps [rbx+0x38], xmm8`) and `0x08412ded` (`vmovlps [rbx+0x40], xmm2`); reported static address `0x0e063668`. Instructions are confirmed in `eboot.elf`, runtime address is not. Could replace the `F7` Stick Mode for minigames, but it is a rate (not a delta), so verify 1:1 feel with a read-only probe first.
    * **FOV-Scaled Sniper Scope Sensitivity (`kbm_gta6_rawaim.c`):** `ads_pct` currently applies one flat multiplier for all `L2` aiming and bypasses GTA VI's native FOV scaling, making zoomed sniper scopes feel overly fast. Next PS5 session: locate active camera FOV in `active_cam` (`*(g_camGameplayDirector + 0x230)`) and auto-scale raw aim sensitivity proportionally when FOV narrows (e.g., `tan(fov/2) / tan(ref_fov/2)`).
 1. **Extended Playtest Polish:**
