@@ -325,6 +325,7 @@ static void set_stick_locked(int on, const char *why) {
     if (g_stick_mode == on) return;
     g_stick_mode = on;
     g_rt.stick_mode = on;
+    g_engine.arrows_rs = on;
     kbm_reset_motion(&g_engine);
     g_stick_notify = on;
     KLOG("stick mode %s (%s)\n", on ? "ON" : "off", why);
@@ -1531,8 +1532,8 @@ static void *watch_thread(void *unused) {
         if (g_stick_notify >= 0) {
             int on = g_stick_notify;
             g_stick_notify = -1;
-            if (on) NOTIFY("%s", kbm_tr("KBM: modo stick/minijuego (mouse = stick der., WASD = stick izq.). F7 para volver a Raw Aim",
-                                        "KBM: Stick / Minigame mode (mouse = R-Stick, WASD = L-Stick). F7 to return to Raw Aim"));
+            if (on) NOTIFY("%s", kbm_tr("KBM: modo stick/minijuego (mouse/flechas = stick der., WASD = stick izq.). F7 para volver a Raw Aim",
+                                        "KBM: Stick / Minigame mode (mouse/arrows = R-Stick, WASD = L-Stick). F7 to return to Raw Aim"));
             else NOTIFY("%s", kbm_tr("KBM: Raw Aim restaurado", "KBM: Raw Aim mode restored"));
         }
         if (g_pause_notify >= 0) {

@@ -266,6 +266,7 @@ void kbm_frame(KbmEngine *e, uint64_t t_ns, KbmFrame *o) {
     for (int c = 0; c < 256; ++c) {
         if (!e->down[c] || e->suppress[c]) continue;
         if (ptr && is_mouse_code(c)) continue;   /* pointer mode owns the mouse */
+        if (e->arrows_rs && !ptr && c >= KBM_KEY_RIGHT && c <= KBM_KEY_UP) continue; /* arrows = R-Stick */
         mask |= tab[c];
     }
     if (ptr) {
@@ -337,4 +338,14 @@ void kbm_frame(KbmEngine *e, uint64_t t_ns, KbmFrame *o) {
     if (e->map.invert_y) ry = -ry;
     o->rx = (uint8_t)(128 + clampi(rx, -127, 127));
     o->ry = (uint8_t)(128 + clampi(ry, -127, 127));
+
+    if (e->arrows_rs) {                                /* minigames: arrows hold the right stick */
+        int ax = kbm_is_down(e, KBM_KEY_RIGHT) - kbm_is_down(e, KBM_KEY_LEFT);
+        int ay = kbm_is_down(e, KBM_KEY_DOWN) - kbm_is_down(e, KBM_KEY_UP);
+        if (ax || ay) {
+            int aamp = (ax && ay) ? 90 : 127;
+            o->rx = (uint8_t)(128 + aamp * ax);
+            o->ry = (uint8_t)(128 + aamp * ay);
+        }
+    }
 }

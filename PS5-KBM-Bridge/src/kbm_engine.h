@@ -86,6 +86,7 @@ typedef struct {
     int pointer_mode;
     int layer;               /* KBM_LAYER_FOOT / KBM_LAYER_VEHICLE */
     int auto_layer;          /* 1 = live-memory auto-layer owns foot/vehicle (ignore F toggle) */
+    int arrows_rs;           /* 1 = minigame stick mode: arrow keys drive the right stick (held, full tilt) */
     /* mouse_dpad: accumulated counts and the current D-pad step */
     int32_t dpad_ax, dpad_ay;
     uint64_t dpad_last_move, dpad_until, dpad_next;
