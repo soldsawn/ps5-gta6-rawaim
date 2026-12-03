@@ -21,6 +21,10 @@ void kbm_bridge_disable_injection(void);
 int kbm_bridge_is_paused(void);
 void kbm_bridge_set_paused(int on);
 void kbm_bridge_set_vda(int created);
+/* F6 while paused: 1 = Ghostcontrol should turn the physical DualSense off and
+ * then resume (kbm_bridge_set_paused(0)). Result: 0 none found, 1 off, 2 failed, 3 off at payload start. */
+int kbm_bridge_resume_take(void);
+void kbm_bridge_padoff_result(int rc);
 /* Stops threads; hands the receiver back if release_on_exit. Blocks <= 3 s. */
 void kbm_bridge_shutdown(void);
 /* Pick the Spanish or English text for user-facing messages. */

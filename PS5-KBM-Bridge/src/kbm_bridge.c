@@ -425,6 +425,22 @@ static int api_set_autostart(void *u, int on, char *msg, size_t n) {
     return rc;
 }
 
+/* ---------------------------------------------------------------- F6: controller swap */
+/* GTA keeps the pad it opened until that pad disappears, so binding users is not
+ * enough. F6 -> DualSense: pause = delete the virtual pad (GTA falls back to the
+ * physical DualSense on Player 1). F6 -> keyboard/mouse: Ghostcontrol turns the
+ * physical DualSense off (sceMbusDisconnectDevice) and only then the virtual pad is
+ * created again, so GTA has to pick it up. A short PS press turns the DualSense on. */
+static int g_vda_ever = 0;                   /* virtual DualSense created at least once (F6 needs it) */
+static volatile int g_resume_req = 0;      /* F6 while paused: 1 = Ghostcontrol should turn the pad off */
+static volatile int g_padoff_notify = -1;   /* -1 none, 0 unknown pad, 1 turned off, 2 failed */
+int kbm_bridge_resume_take(void) {
+    if (!g_resume_req) return 0;
+    g_resume_req = 0;
+    return 1;
+}
+void kbm_bridge_padoff_result(int rc) { g_padoff_notify = rc; }
+
 /* ---------------------------------------------------------------- injector */
 static void *inject_thread(void *unused) {
     (void)unused;
@@ -466,6 +482,7 @@ static void *inject_thread(void *unused) {
             continue;
         }
         if (!g_injection_enabled) { sleep_ns(16000000); next = mono_ns(); continue; }
+
         if (was_paused) {
             was_paused = 0;
             pthread_mutex_lock(&g_lock);
@@ -804,7 +821,9 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
         }
         if (f6 && !c->f6_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
-            set_paused_locked(!g_paused, "F6");
+            if (!g_vda_ever) KLOG("F6 ignored: virtual DualSense not active yet\n");
+            else if (!g_paused) set_paused_locked(1, "F6");      /* delete virtual pad: DualSense takes over */
+            else if (!g_resume_req) { g_resume_req = 1; KLOG("F6: turn DualSense off, then resume\n"); }
             pthread_mutex_unlock(&g_lock);
         }
         if (f7 && !c->f7_was && !KBM_DIAG_ONLY) {
@@ -1536,13 +1555,21 @@ static void *watch_thread(void *unused) {
                                         "KBM: Stick / Minigame mode (mouse/arrows = R-Stick, WASD = L-Stick). F7 to return to Raw Aim"));
             else NOTIFY("%s", kbm_tr("KBM: Raw Aim restaurado", "KBM: Raw Aim mode restored"));
         }
+        if (g_padoff_notify >= 0) {
+            int n = g_padoff_notify;
+            g_padoff_notify = -1;
+            if (n == 0 || n == 2) NOTIFY("%s", kbm_tr("KBM: no pude apagar el DualSense. Mantene PS 10 s para apagarlo",
+                                                      "KBM: couldn't turn the DualSense off. Hold its PS button for 10 s"));
+            else if (n == 3) NOTIFY("%s", kbm_tr("KBM: DualSense apagado. Teclado/mouse activo, F6 = DualSense",
+                                                 "KBM: DualSense turned off. Keyboard/mouse in control, F6 = DualSense"));
+        }
         if (g_pause_notify >= 0) {
             int on = g_pause_notify;
             g_pause_notify = -1;
-            if (on) NOTIFY("%s", kbm_tr("KBM: DualSense virtual desconectado — pulsa PS en tu DualSense. Apagalo y pulsa F6 para volver",
-                                        "KBM: Virtual DualSense disconnected — press PS on your DualSense. Turn it off & press F6 to resume"));
-            else NOTIFY("%s", kbm_tr("KBM: reconectando DualSense virtual...",
-                                        "KBM: reconnecting virtual DualSense..."));
+            if (on) NOTIFY("%s", kbm_tr("KBM: DualSense activo (pulsa PS si esta apagado). F6 = teclado/mouse",
+                                        "KBM: DualSense in control (press PS if it's off). F6 = keyboard/mouse"));
+            else NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo. F6 = DualSense",
+                                     "KBM: keyboard/mouse in control. F6 = DualSense"));
         }
         if (dirty) save_config();
         if ((tick % 30) == 0) update_ip();
@@ -1672,6 +1699,7 @@ void kbm_bridge_set_paused(int on) {
 void kbm_bridge_set_vda(int created) {
     pthread_mutex_lock(&g_lock);
     g_rt.vda = created;
+    if (created) g_vda_ever = 1;
     refresh_status_locked();
     pthread_mutex_unlock(&g_lock);
 }
