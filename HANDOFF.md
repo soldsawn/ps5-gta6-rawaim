@@ -209,6 +209,21 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
 
 ## 5. Roadmap / TODO
 
+### Unreleased (on `main`, pending PS5 hardware test)
+* **PR #5 (Fixes Issue #3 — `F7` Stick Mode Arrow Keys):**
+  * In `F7` Stick Mode (`e->arrows_rs`), arrow keys hold the Right Stick at full tilt (`127` cardinal, `90` diagonal) while pressed, overriding the mouse only while held and skipping their normal D-pad binding for lockpicking/hotwiring minigames; mouse aiming in Stick Mode is unchanged.
+* **PR #6 (`F6` Automatic DualSense Switching):**
+  * `F6` resume and payload startup automatically disconnect a physical DualSense via `sceMbusDisconnectDevice` inside `SceShellUI` (`shellui_pad_disconnect_ds_range` + klog `DEVICE_ADDED` battery ID capture), then recreate the virtual DualSense so manual 10s PS-button power-off is no longer required; ignores `F6` until the virtual DualSense has been created (`g_vda_ever`).
+
+### Released in `v1.2.1`
+* **Fix Issue #2 (`F6` Pause / DualSense Switching — `kbm_bridge.c/.h`, `apply_to_ghostcontrol.py`, `test_patch.py`):**
+  * `F6` Pause now disables injection and deletes the virtual DualSense (`scePadVirtualDeviceDeleteDevice`) so pressing the PS button on a physical DualSense makes it the primary controller in-game; turning off the physical DualSense and pressing `F6` again drains stale klog events and recreates/rebinds the virtual DualSense cleanly.
+* **GTA V PC-Style Vehicle Follow-Cam Hold (`kbm_gta6_rawaim.c`, 184-byte cave at `0x08f6a000`):**
+  * In vehicles (`g_in_vehicle == 1`), `gta6_rawaim_update_active()` sets `RawAimState.enabled = 2` for `2.5s` (`GTA6_VEH_HOLD_NS`) after mouse movement (`g_last_mouse_ns`), keeping `[rbx+0x3c0] = 1.0f` so GTA VI's native follow-cam auto-align components (`+0xaf4` / `[comp+0x348]`) defer auto-centering while looking around and gently resume afterward.
+* **Gyro Vehicle Options (`gyro/ps5_gta6_gyro.c`):**
+  * Added **Vehicle Gyro Aim** (`veh_aim`: `0` = Off [default], `1` = `R1` Drive-by Only, `2` = Same as On-Foot) so `L2` brake/reverse does not trigger gyro aim.
+  * Added optional **Rotate Camera with Steering** (`steer_cam`, `steer_cam_sens` `10%..200%`) when steering by tilt with centered left stick.
+
 ### Released in `v1.2.0`
 * **DualSense Direct 1:1 Gyro Aim & Vehicle Gyro Steering (`gyro/ps5_gta6_gyro.c`, `gyro/Makefile`):**
   * Standalone `ps5-gta6-gyro.elf` hooking `0x084123fd -> 0x08f6a200` (`GyroPadState` at `0x0e7c2130`) + `0x04b97483 -> 0x08f6a000` (`RawAimState` at `0x0e7c2100`).
@@ -229,14 +244,13 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
   * Verified `ioKeyboardMouse` (`0x0e063540`) is live at engine level but PS5 `.meta` control maps only bind the 30 DualSense inputs in `InputStateTable` (`0x0d7b3390`), and PS5 UI has no PC icon atlas (`PROMPT_SRC1/2` `0x0d7b6674/78`).
 
 ### Next TODOs
-0. **Open leads (reported by users, unverified):**
-   * **`LPZ-Framegen` conflict:** game crashes at load when used together with this mod (suspected hook / code cave overlap). Compare its patched addresses against our caves (`0x08f6a000..0x08f6a300`), hook sites (`0x04b97483`, `0x084123fd`) and `.bss` (`0x0e7c2100..0x0e7c215c`).
-   * **Right-stick float hook:** `CPad::Update` stores the processed right stick at `0x08412d39` (`vmovlps [rbx+0x38], xmm8`) and `0x08412ded` (`vmovlps [rbx+0x40], xmm2`); reported static address `0x0e063668`. Instructions are confirmed in `eboot.elf`, runtime address is not. Could replace the `F7` Stick Mode for minigames, but it is a rate (not a delta), so verify 1:1 feel with a read-only probe first.
+0. **Compatibility & Open Leads:**
+   * **`LPZ-Framegen` conflict (Resolved upstream in `LPZ-Framegen v1.3.2`, 2026-12-03):** Verified in `Lilpez/LPZ-Framegen` (`source/shared/ehcave.h`, `source/boot3/cave.h`, `source/mihawk/main.c`) that `v1.3.2+` moved all code caves out of `.text` (`0x8F69300..0x8F6C000`) into `.eh_frame`, with `.bss` state at `0xE7C6F80` and hooks at `0x851e0d5` / `0x852213b` — zero overlap with our caves (`0x08f6a000`, `0x08f6a200`), hooks (`0x04b97483`, `0x084123fd`), or `.bss` (`0x0e7c2100..0x0e7c215c`). Earlier crashes were from `LPZ-Framegen <= v1.3.1`.
+   * **`VI-Patch` `caves.map` coexistence note:** Verified in `ZiZc3/VI-Patch` (`src/caves.map`) that our `.bss` (`0x0e7c2100..0x0e7c215c`) is disjoint from `VI-Patch` (`0xE7C5500..0xE7C8000`), and `VI-Patch` 60 FPS / First-Person / Gyro (`own` block `0xE800000`) do not overlap our caves. However, `0x08f6a000..0x08f6a0b7` overlaps `VI-Patch` optional `No clothing` (`0x8F6A000..0x8F6A1F5`), and our gyro pad cave `0x08f6a200..0x08f6a277` overlaps `Ultrawide` (`0x8F6A220..0x8F6A26C`) and `FOV` (`0x8F6A270..0x8F6A39E`). Relocating our caves (e.g., to `.eh_frame` or a free `caves.map` gap) can be done when PS5 hardware is available to test.
+   * **Right-stick float hook (unverified at runtime):** `CPad::Update` stores the processed right stick at `0x08412d39` (`vmovlps [rbx+0x38], xmm8`) and `0x08412ded` (`vmovlps [rbx+0x40], xmm2`); reported static address `0x0e063668`. Instructions are confirmed in `eboot.elf`, runtime address is not. Could replace the `F7` Stick Mode for minigames, but it is a rate (not a delta), so verify 1:1 feel with a read-only probe first.
 1. **Extended Playtest Polish:**
-   * Collect feedback from extended gameplay testing (foot/car/bike/air/map/weapon-wheel edge cases) and polish `gta6` bindings if needed.
-2. **Gentle Vehicle Follow-Cam Auto-Center (Implemented):**
-   * In vehicles (`g_in_vehicle == 1`), `gta6_rawaim_update_active()` sets `RawAimState.enabled = 2` for `2.5s` (`GTA6_VEH_HOLD_NS`) after mouse movement (`g_last_mouse_ns`), keeping `[rbx+0x3c0] = 1.0f` so GTA VI's native follow-cam auto-align components (`+0xaf4` / `[comp+0x348]`) defer auto-centering while looking around and gently resume afterward (GTA V PC-style).
-3. **Future GTA VI Patch Porting:**
+   * Collect feedback from extended gameplay testing (foot/car/bike/air/map/weapon-wheel edge cases, 2.5s vehicle follow-cam hold, `F6` VDA reconnect, gyro vehicle options) and polish if needed.
+2. **Future GTA VI Patch Porting:**
    * Unpack new `eboot.bin` with `tools/unpack_fself.py`.
    * Search `.text` for `c5 f8 10 43 30 c5 f8 59 03 c5 f8 11 03` (`camLookAroundHelper::Update` hook site).
    * Verify `g_camTimeMs`, `g_camGameplayDirector+0x0c1c`, free `.text` cave, and free `.bss` slot, re-assemble cave with `--defsym`, and update `CAVE_BYTES` + RVAs in `kbm_gta6_rawaim.c`.
