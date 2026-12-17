@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * PS5 GTA VI (PPSA38500 v01.002.001) Direct 1:1 DualSense Gyro Aim & Gyro Steering.
- * - Camera hook: 0x04b97483 -> cave 0x08f6b400, RawAimState 0x0e7c2100 (48B)
- * - Pad hook:    0x084123fd -> cave 0x08f6b500, GyroPadState 0x0e7c2130 (44B)
+ * - Camera hook: 0x04b97483 -> cave 0x08f6b400*, RawAimState 0x0e7c2100 (48B)
+ * - Pad hook:    0x084123fd -> cave 0x08f6b500*, GyroPadState 0x0e7c2130 (44B)
+ *   (* first choice: another free .text padding slot is taken when occupied, see find_slot()) 
  * - Web UI:      http://<PS5-IP>:8098
  * - Stop combo:  Hold L1 + R1 + Options for 1.5s (or click Stop in Web UI)
  */
@@ -31,6 +32,12 @@
 #define GTA6_PAD_HOOK_RVA   0x084123fdull
 #define GTA6_PAD_CAVE_RVA   0x08f6b500ull
 #define GTA6_PAD_STATE_RVA  0x0e7c2130ull
+#define GTA6_CAM_RET_RVA    0x04b97490ull
+#define GTA6_CAMTIME_RVA    0x0e799610ull
+#define GTA6_PAD_READ_RVA   0x08f67390ull /* scePadReadState stub, the call the pad hook replaces */
+#define GTA6_TEXT_PAD_START 0x08f692e0ull /* .text page padding after the code (ends 0x8f692dc) */
+#define GTA6_TEXT_PAD_END   0x08f6c000ull
+#define GTA6_CAVE_GUARD     16u           /* zero bytes kept free on each side of a new cave */
 #define GTA6_CAM_DIR_RVA    0x0adb8a30ull
 #define GTA6_DIR_INVEH_OFF  0x0c1cull
 #define GTA6_MAGIC          0x52415736u
@@ -337,14 +344,61 @@ static int phys_rw(uint64_t va, void *buf, size_t len, int wr) {
     return 0;
 }
 
-static int cave_slot_ok(uint64_t va, const uint8_t *expected, size_t len) {
-    uint8_t cur[256];
-    if (len > sizeof cur || phys_rw(va, cur, len, 0) != 0) return 0;
-    if (memcmp(cur, expected, len) == 0) return 1;
-    for (size_t i = 0; i < len; i++) {
-        if (cur[i] != 0) return 0;
+static void put_rel32(uint8_t *code, uint64_t code_rva, size_t disp_off, uint64_t target_rva) {
+    int32_t rel = (int32_t)((int64_t)target_rva - (int64_t)(code_rva + disp_off + 4));
+    memcpy(code + disp_off, &rel, 4);
+}
+
+/* The caves relocated to rva: CAM lea [state] @17, mov ecx,[camtime] @99, jmp ret @180;
+ * PAD call scePadReadState @7, lea rdx,[pad state] @32. */
+static void build_cam_cave(uint64_t rva, uint8_t *out) {
+    memcpy(out, CAM_CAVE, sizeof CAM_CAVE);
+    put_rel32(out, rva, 17, GTA6_CAM_STATE_RVA);
+    put_rel32(out, rva, 99, GTA6_CAMTIME_RVA);
+    put_rel32(out, rva, 180, GTA6_CAM_RET_RVA);
+}
+
+static void build_pad_cave(uint64_t rva, uint8_t *out) {
+    memcpy(out, PAD_CAVE, sizeof PAD_CAVE);
+    put_rel32(out, rva, 7, GTA6_PAD_READ_RVA);
+    put_rel32(out, rva, 32, GTA6_PAD_STATE_RVA);
+}
+
+/* The .text padding is shared with VI-Patch, ViceTuner, CheatRunner and others (issue #11:
+ * ViceTuner sits on 0x8f6b400..0x8f6b62f). First slot whose bytes, plus a guard on each
+ * side, are all zero or already hold this cave: the preferred ones, then any 16-byte
+ * aligned gap. 0 when the padding is full. */
+static uint64_t find_slot(const uint8_t *pad, size_t len, const uint64_t *pref, size_t npref,
+                          void (*build)(uint64_t, uint8_t *)) {
+    const uint64_t lo = GTA6_TEXT_PAD_START + GTA6_CAVE_GUARD, hi = GTA6_TEXT_PAD_END - GTA6_CAVE_GUARD - len;
+    uint8_t mine[256];
+    if (len > sizeof mine) return 0;
+    for (size_t k = 0; k <= npref; k++) {
+        uint64_t first = k < npref ? pref[k] : (lo + 15) & ~15ull;
+        uint64_t last = k < npref ? pref[k] : hi;
+        for (uint64_t rva = first; rva <= last; rva += 16) {
+            if (rva < lo || rva > hi) continue;
+            const uint8_t *g = pad + (rva - GTA6_CAVE_GUARD - GTA6_TEXT_PAD_START);
+            build(rva, mine);
+            if (memcmp(g + GTA6_CAVE_GUARD, mine, len) == 0) return rva;
+            size_t i = 0;
+            while (i < len + 2 * GTA6_CAVE_GUARD && g[i] == 0) i++;
+            if (i == len + 2 * GTA6_CAVE_GUARD) return rva;
+        }
     }
-    return 1;
+    return 0;
+}
+
+/* Where an e8/e9 rel32 at hook_rva lands, when that is our cave (built for that spot). */
+static uint64_t hooked_cave(const uint8_t *pad, const uint8_t *hook, uint64_t hook_rva, size_t len,
+                            void (*build)(uint64_t, uint8_t *)) {
+    int32_t rel;
+    uint8_t mine[256];
+    memcpy(&rel, hook + 1, 4);
+    uint64_t t = hook_rva + 5 + (uint64_t)(int64_t)rel;
+    if (t < GTA6_TEXT_PAD_START || t + len > GTA6_TEXT_PAD_END || len > sizeof mine) return 0;
+    build(t, mine);
+    return memcmp(pad + (t - GTA6_TEXT_PAD_START), mine, len) == 0 ? t : 0;
 }
 
 static void detach_locked(void) {
@@ -360,27 +414,50 @@ static void try_attach_locked(void) {
     if (!base || !cr3) return;
     g_pid = pid; g_base = base; g_cr3 = cr3;
 
+    static uint8_t pad[GTA6_TEXT_PAD_END - GTA6_TEXT_PAD_START];
     uint8_t cam_cur[13], pad_cur[5], cam_patch[13], pad_patch[5];
+    uint8_t cam_cave[sizeof CAM_CAVE], pad_cave[sizeof PAD_CAVE];
     if (phys_rw(base + GTA6_CAM_HOOK_RVA, cam_cur, sizeof cam_cur, 0) != 0 ||
-        phys_rw(base + GTA6_PAD_HOOK_RVA, pad_cur, sizeof pad_cur, 0) != 0) {
+        phys_rw(base + GTA6_PAD_HOOK_RVA, pad_cur, sizeof pad_cur, 0) != 0 ||
+        phys_rw(base + GTA6_TEXT_PAD_START, pad, sizeof pad, 0) != 0) {
         detach_locked();
         return;
     }
 
-    int32_t cam_rel = (int32_t)((int64_t)GTA6_CAM_CAVE_RVA - ((int64_t)GTA6_CAM_HOOK_RVA + 5));
-    cam_patch[0] = 0xe9; memcpy(cam_patch + 1, &cam_rel, 4); memset(cam_patch + 5, 0x90, 8);
-
-    int32_t pad_rel = (int32_t)((int64_t)GTA6_PAD_CAVE_RVA - ((int64_t)GTA6_PAD_HOOK_RVA + 5));
-    pad_patch[0] = 0xe8; memcpy(pad_patch + 1, &pad_rel, 4);
-
-    int cam_patched = (memcmp(cam_cur, cam_patch, sizeof cam_patch) == 0);
-    int pad_patched = (memcmp(pad_cur, pad_patch, sizeof pad_patch) == 0);
+    /* Hooked already (an earlier run, or ps5-kbm-bridge-rawaim.elf for the camera): reuse that cave. */
+    uint64_t cam_rva = 0, pad_rva = 0;
+    if (cam_cur[0] == 0xe9 && cam_cur[5] == 0x90 && cam_cur[12] == 0x90)
+        cam_rva = hooked_cave(pad, cam_cur, GTA6_CAM_HOOK_RVA, sizeof cam_cave, build_cam_cave);
+    if (pad_cur[0] == 0xe8)
+        pad_rva = hooked_cave(pad, pad_cur, GTA6_PAD_HOOK_RVA, sizeof pad_cave, build_pad_cave);
+    int cam_patched = cam_rva != 0, pad_patched = pad_rva != 0;
     if ((!cam_patched && memcmp(cam_cur, CAM_ORIG, sizeof CAM_ORIG) != 0) ||
         (!pad_patched && memcmp(pad_cur, PAD_ORIG, sizeof PAD_ORIG) != 0)) {
-        klog_printf("[gta6-gyro] Hook signature mismatch (wrong GTA6 version?)\n");
+        klog_printf("[gta6-gyro] Hook signature mismatch (wrong GTA6 version, or another mod hooks it)\n");
         detach_locked();
         return;
     }
+    if (!cam_patched) {
+        static const uint64_t pref[] = { GTA6_CAM_CAVE_RVA, 0x08f6a000ull };
+        cam_rva = find_slot(pad, sizeof cam_cave, pref, 2, build_cam_cave);
+    }
+    if (cam_rva) {
+        /* the pad cave must not land on the camera cave chosen just now */
+        build_cam_cave(cam_rva, cam_cave);
+        memcpy(pad + (cam_rva - GTA6_TEXT_PAD_START), cam_cave, sizeof cam_cave);
+    }
+    if (!pad_patched) {
+        static const uint64_t pref[] = { GTA6_PAD_CAVE_RVA, 0x08f6a200ull };
+        pad_rva = find_slot(pad, sizeof pad_cave, pref, 2, build_pad_cave);
+    }
+    if (!cam_rva || !pad_rva) {
+        klog_printf("[gta6-gyro] No free cave slot left in .text padding (other mods); aborting attach\n");
+        detach_locked();
+        return;
+    }
+    build_pad_cave(pad_rva, pad_cave);
+    cam_patch[0] = 0xe9; put_rel32(cam_patch, GTA6_CAM_HOOK_RVA, 1, cam_rva); memset(cam_patch + 5, 0x90, 8);
+    pad_patch[0] = 0xe8; put_rel32(pad_patch, GTA6_PAD_HOOK_RVA, 1, pad_rva);
 
     RawAimState st;
     memset(&st, 0, sizeof st);
@@ -391,16 +468,9 @@ static void try_attach_locked(void) {
 
     g_reset_seq = 1; g_acc_yaw = 0.0; g_acc_pitch = 0.0;
 
-    if (!cave_slot_ok(base + GTA6_CAM_CAVE_RVA, CAM_CAVE, sizeof CAM_CAVE) ||
-        !cave_slot_ok(base + GTA6_PAD_CAVE_RVA, PAD_CAVE, sizeof PAD_CAVE)) {
-        klog_printf("[gta6-gyro] Cave slot occupied by another patch; aborting attach\n");
-        detach_locked();
-        return;
-    }
-
-    if (phys_rw(base + GTA6_CAM_CAVE_RVA, (void *)CAM_CAVE, sizeof CAM_CAVE, 1) != 0 ||
+    if (phys_rw(base + cam_rva, cam_cave, sizeof cam_cave, 1) != 0 ||
         phys_rw(base + GTA6_CAM_STATE_RVA, &st, sizeof st, 1) != 0 ||
-        phys_rw(base + GTA6_PAD_CAVE_RVA, (void *)PAD_CAVE, sizeof PAD_CAVE, 1) != 0 ||
+        phys_rw(base + pad_rva, pad_cave, sizeof pad_cave, 1) != 0 ||
         phys_rw(base + GTA6_PAD_STATE_RVA, &ps, sizeof ps, 1) != 0) {
         detach_locked();
         return;
@@ -416,6 +486,8 @@ static void try_attach_locked(void) {
 
     g_attached = 1; g_hook_live = 0; g_aim_active = 0; g_cam_active = 0; g_in_vehicle = 0;
     g_last_cam_hits = 0; g_last_cam_change_ns = 0;
+    klog_printf("[gta6-gyro] caves: camera 0x%llx, pad 0x%llx\n",
+                (unsigned long long)cam_rva, (unsigned long long)pad_rva);
     notify("GTA VI Gyro attached! Web UI on port %d", GYRO_HTTP_PORT);
 }
 

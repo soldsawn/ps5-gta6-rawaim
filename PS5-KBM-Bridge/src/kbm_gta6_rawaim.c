@@ -24,7 +24,12 @@ int sceKernelGetAppInfo(pid_t pid, void *info);
 
 #define GTA6_TITLE_ID     "PPSA38500"
 #define GTA6_HOOK_RVA     0x04b97483ull
-#define GTA6_CAVE_RVA     0x08f6b400ull
+#define GTA6_CAVE_RVA     0x08f6b400ull /* first choice; see pick_cave_slot() */
+#define GTA6_HOOK_RET_RVA 0x04b97490ull
+#define GTA6_CAMTIME_RVA  0x0e799610ull
+#define GTA6_PAD_START    0x08f692e0ull /* .text page padding after the code (ends 0x8f692dc) */
+#define GTA6_PAD_END      0x08f6c000ull
+#define GTA6_CAVE_GUARD   16u           /* zero bytes kept free on each side of a new cave */
 #define GTA6_STATE_RVA    0x0e7c2100ull
 #define GTA6_CAM_DIR_RVA  0x0adb8a30ull
 #define GTA6_DIR_INVEH_OFF 0x0c1cull
@@ -54,7 +59,8 @@ static const uint8_t ORIG_BYTES[13] = {
 };
 
 /* Assembled & verified at 0x8f6b400 -> state 0xe7c2100, camtime 0xe799610,
- * ret 0x4b97490 (camLookAroundHelper::Update). Disjoint from all VI-Patch caves. */
+ * ret 0x4b97490 (camLookAroundHelper::Update). Position-dependent: build_cave()
+ * rewrites its three rel32 fields for the slot actually used. */
 static const uint8_t CAVE_BYTES[184] = {
     0xc5, 0xf8, 0x10, 0x43, 0x30, 0xc5, 0xf8, 0x59, 0x03, 0xc5, 0xf8, 0x11,
     0x03, 0x50, 0x48, 0x8d, 0x05, 0xeb, 0x6c, 0x85, 0x05, 0xff, 0x40, 0x18,
@@ -196,21 +202,49 @@ static int phys_rw(uint64_t va, void *buf, size_t len, int wr) {
     return 0;
 }
 
-static int cave_slot_ok(uint64_t va, const uint8_t *expected, size_t len) {
-    uint8_t cur[256];
-    if (len > sizeof(cur) || phys_rw(va, cur, len, 0) != 0) return 0;
-    if (memcmp(cur, expected, len) == 0) return 1;
-    for (size_t i = 0; i < len; i++) {
-        if (cur[i] != 0) return 0;
-    }
-    return 1;
+static void put_rel32(uint8_t *code, uint64_t code_rva, size_t disp_off, uint64_t target_rva) {
+    int32_t rel = (int32_t)((int64_t)target_rva - (int64_t)(code_rva + disp_off + 4));
+    memcpy(code + disp_off, &rel, 4);
 }
 
-static void build_patch_bytes(uint8_t out[13]) {
-    int32_t rel = (int32_t)((int64_t)GTA6_CAVE_RVA - ((int64_t)GTA6_HOOK_RVA + 5));
+/* CAVE_BYTES relocated to cave_rva: lea rax,[state] @17, mov ecx,[camtime] @99, jmp ret @180. */
+static void build_cave(uint64_t cave_rva, uint8_t out[sizeof(CAVE_BYTES)]) {
+    memcpy(out, CAVE_BYTES, sizeof(CAVE_BYTES));
+    put_rel32(out, cave_rva, 17, GTA6_STATE_RVA);
+    put_rel32(out, cave_rva, 99, GTA6_CAMTIME_RVA);
+    put_rel32(out, cave_rva, 180, GTA6_HOOK_RET_RVA);
+}
+
+static void build_patch_bytes(uint64_t cave_rva, uint8_t out[13]) {
     out[0] = 0xe9;
-    memcpy(out + 1, &rel, 4);
+    put_rel32(out, GTA6_HOOK_RVA, 1, cave_rva);
     memset(out + 5, 0x90, 8);
+}
+
+/* The .text padding is shared with VI-Patch, ViceTuner, CheatRunner and others, each with
+ * its own fixed or chosen-at-start caves (issue #11: ViceTuner sits on 0x8f6b400). Take
+ * the first slot whose bytes, plus a guard on each side, are all zero (or already hold
+ * this cave): 0x8f6b400 (free with every VI-Patch option), then 0x8f6a000 (v1.2.1),
+ * then any 16-byte aligned gap. Returns 0 when the padding is full. */
+static uint64_t pick_cave_slot(const uint8_t *pad, size_t len) {
+    static const uint64_t preferred[] = { GTA6_CAVE_RVA, 0x08f6a000ull };
+    const size_t npref = sizeof(preferred) / sizeof(preferred[0]);
+    const uint64_t lo = GTA6_PAD_START + GTA6_CAVE_GUARD, hi = GTA6_PAD_END - GTA6_CAVE_GUARD - len;
+    uint8_t mine[sizeof(CAVE_BYTES)];
+    for (size_t k = 0; k <= npref; k++) {
+        uint64_t first = k < npref ? preferred[k] : (lo + 15) & ~15ull;
+        uint64_t last = k < npref ? preferred[k] : hi;
+        for (uint64_t rva = first; rva <= last; rva += 16) {
+            if (rva < lo || rva > hi) continue;
+            const uint8_t *g = pad + (rva - GTA6_CAVE_GUARD - GTA6_PAD_START);
+            build_cave(rva, mine);
+            if (memcmp(g + GTA6_CAVE_GUARD, mine, len) == 0) return rva;
+            size_t i = 0;
+            while (i < len + 2 * GTA6_CAVE_GUARD && g[i] == 0) i++;
+            if (i == len + 2 * GTA6_CAVE_GUARD) return rva;
+        }
+    }
+    return 0;
 }
 
 static void detach_locked(void) {
@@ -253,19 +287,47 @@ static void try_attach_locked(uint64_t now_ns) {
     g_base = base;
     g_cr3 = cr3;
 
-    uint8_t cur[13], expected_patch[13];
-    if (phys_rw(base + GTA6_HOOK_RVA, cur, sizeof(cur), 0) != 0) {
+    static uint8_t pad[GTA6_PAD_END - GTA6_PAD_START];
+    uint8_t cur[13], expected_patch[13], cave[sizeof(CAVE_BYTES)];
+    if (phys_rw(base + GTA6_HOOK_RVA, cur, sizeof(cur), 0) != 0 ||
+        phys_rw(base + GTA6_PAD_START, pad, sizeof(pad), 0) != 0) {
         detach_locked();
         return;
     }
-    build_patch_bytes(expected_patch);
 
-    int already_patched = (memcmp(cur, expected_patch, sizeof(cur)) == 0);
+    /* Already hooked by us (an earlier run, or ps5-gta6-gyro.elf): follow the jmp to its cave. */
+    uint64_t cave_rva = 0;
+    int already_patched = 0;
+    if (cur[0] == 0xe9) {
+        int32_t rel;
+        memcpy(&rel, cur + 1, 4);
+        uint64_t t = GTA6_HOOK_RVA + 5 + (uint64_t)(int64_t)rel;
+        if (t >= GTA6_PAD_START && t + sizeof(cave) <= GTA6_PAD_END) {
+            build_cave(t, cave);
+            build_patch_bytes(t, expected_patch);
+            if (memcmp(cur, expected_patch, sizeof(cur)) == 0 &&
+                memcmp(pad + (t - GTA6_PAD_START), cave, sizeof(cave)) == 0) {
+                cave_rva = t;
+                already_patched = 1;
+            }
+        }
+    }
     if (!already_patched && memcmp(cur, ORIG_BYTES, sizeof(cur)) != 0) {
-        RLOG("Hook signature mismatch at 0x%llx (wrong GTA6 version?)\n",
+        RLOG("Hook signature mismatch at 0x%llx (wrong GTA6 version, or another mod hooks it)\n",
              (unsigned long long)(base + GTA6_HOOK_RVA));
         detach_locked();
         return;
+    }
+    if (!already_patched) {
+        cave_rva = pick_cave_slot(pad, sizeof(cave));
+        if (!cave_rva) {
+            RLOG("No free %u-byte cave slot left in .text padding (other mods); aborting attach\n",
+                 (unsigned)sizeof(cave));
+            detach_locked();
+            return;
+        }
+        build_cave(cave_rva, cave);
+        build_patch_bytes(cave_rva, expected_patch);
     }
 
     if (already_patched) {
@@ -286,14 +348,7 @@ static void try_attach_locked(uint64_t now_ns) {
     g_acc_yaw = 0.0;
     g_acc_pitch = 0.0;
 
-    if (!cave_slot_ok(base + GTA6_CAVE_RVA, CAVE_BYTES, sizeof(CAVE_BYTES))) {
-        RLOG("Cave slot 0x%llx occupied by another patch; aborting attach\n",
-             (unsigned long long)(base + GTA6_CAVE_RVA));
-        detach_locked();
-        return;
-    }
-
-    if (phys_rw(base + GTA6_CAVE_RVA, (void *)CAVE_BYTES, sizeof(CAVE_BYTES), 1) != 0 ||
+    if (phys_rw(base + cave_rva, cave, sizeof(cave), 1) != 0 ||
         phys_rw(base + GTA6_STATE_RVA, &st, sizeof(st), 1) != 0) {
         RLOG("Failed writing cave/state\n");
         detach_locked();
@@ -315,8 +370,9 @@ static void try_attach_locked(uint64_t now_ns) {
     g_last_hit_poll_ns = now_ns;
     g_last_hit_change_ns = 0;
     g_last_mouse_ns = 0;
-    RLOG("Attached pid=%d base=0x%llx cr3=0x%llx (reattach=%d)\n",
-         (int)pid, (unsigned long long)base, (unsigned long long)cr3, already_patched);
+    RLOG("Attached pid=%d base=0x%llx cr3=0x%llx cave=0x%llx (reattach=%d)\n",
+         (int)pid, (unsigned long long)base, (unsigned long long)cr3,
+         (unsigned long long)cave_rva, already_patched);
 }
 
 #endif /* !KBM_DIAG_ONLY */

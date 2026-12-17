@@ -23,7 +23,7 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
   * **`V`** is bound to **Focus Mode (`L3+R3`)** so **`M` (`Touchpad`)** stays free for the Map.
   * **`F11` (Pointer / Settings mode)** or opening the pause menu automatically pauses raw aim and resyncs cleanly on return with zero camera jump.
   * **`F12`** cleanly restores the original 13 bytes in GTA VI memory before exiting.
-* **`VI-Patch` & `LPZ-Framegen` Compatible:** Uses code caves `0x8f6b400` (camera) / `0x8f6b500` (gyro pad) and `.bss` `0xe7c2100`, completely disjoint from **all** [`VI-Patch`](https://github.com/ZiZc3/VI-Patch) options (`src/caves.map`) and [`LPZ-Framegen`](https://github.com/Lilpez/LPZ-Framegen) `v1.3.2+` (`.eh_frame`).
+* **`VI-Patch`, `ViceTuner` & `LPZ-Framegen` Compatible:** Code caves go to `0x8f6b400` (camera) / `0x8f6b500` (gyro pad) when free, disjoint from **all** [`VI-Patch`](https://github.com/ZiZc3/VI-Patch) options (`src/caves.map`) and [`LPZ-Framegen`](https://github.com/Lilpez/LPZ-Framegen) `v1.3.2+` (`.eh_frame`). When another mod already uses them (e.g. [`ViceTuner`](https://github.com/HSgod/ViceTuner) at `0x8f6b400..0x8f6b62f`), the payload picks another all-zero slot in the `.text` padding (`0x8f692e0..0x8f6c000`) at attach and relocates its caves there. `.bss` state stays at `0xe7c2100`.
 * **Live Web UI (`http://<PS5-IP>:8099` / `F11`):** Shows live `Raw Aim` status (`Active / Attached / Waiting`), a dynamic **PS5 Icon → Keyboard Reference** card for the active mode/bindings, and adjusts **Sensitivity**, **Vertical (% of X)**, **Aiming sensitivity (ADS)**, and **Invert vertical axis** in real time.
 
 ---

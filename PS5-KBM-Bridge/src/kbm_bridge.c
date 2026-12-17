@@ -518,8 +518,10 @@ static void *inject_thread(void *unused) {
         pthread_mutex_unlock(&g_lock);
 
         gta6_rawaim_poll(now, is_gta6);
+        /* Held L1 (weapon wheel) or d-pad left (radio / vehicle wheel, issue #10): the wheel is
+         * picked with the right stick, so the mouse goes back to the stick while it is held. */
         int raw_on = gta6_rawaim_update_active(is_gta6, ptr_mode, mdpad, calib,
-                                               (f.buttons & KBM_BTN_L1) != 0, stick_mode);
+                                               (f.buttons & (KBM_BTN_L1 | KBM_BTN_LEFT)) != 0, stick_mode);
         int raw_st = gta6_rawaim_status();
         int in_veh = 0, in_menu = 0;
         int auto_ok = gta6_rawaim_auto_state(&in_veh, &in_menu);

@@ -55,6 +55,7 @@ Unpacked from decrypted fSELF `eboot.bin` using `tools/unpack_fself.py` into `<r
 | `PROMPT_SRC1` / `PROMPT_SRC2` | `0x0d7b6674` / `0x0d7b6678` | Active prompt source (`0x00300f01` / `0x00301301`, `dev_idx=1`); PS5 UI has no PC icon atlas |
 
 ### Free Memory Used (Zero Conflicts)
+* **Slot choice (v1.2.3+):** caves are relocated at attach (`build_cave()` / `build_cam_cave()` / `build_pad_cave()` rewrite their rel32 fields). The preferred slots below are used when they and 16 guard bytes on each side are all zero; otherwise `0x08f6a000` / `0x08f6a200` (v1.2.1), then the first free 16-byte aligned gap in `0x08f692e0..0x08f6c000`. A hook already pointing at our cave (earlier run, or the other payload) is followed and reused. Reason: `ViceTuner` uses `0x08f6b400..0x08f6b62f` (issue #11).
 * **Camera Code Cave:** `0x08f6b400 .. 0x08f6b4b8` (inside the verified-free `.text` gap `0x08f6b3b1..0x08f6b700`; 184 bytes used). Completely disjoint from **all** `VI-Patch` options (`src/caves.map`) and `LPZ-Framegen v1.3.2+` (`.eh_frame`).
 * **Pad Code Cave (`gyro`):** `0x08f6b500 .. 0x08f6b577` (119 bytes, inside the same `0x08f6b3b1..0x08f6b700` gap).
 * **Shared `.bss` State:**
@@ -209,6 +210,13 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
 
 ## 5. Roadmap / TODO
 
+### Released in `v1.2.3`
+* **Fix Issue #11 (`ViceTuner` coexistence — `kbm_gta6_rawaim.c`, `ps5_gta6_gyro.c`):**
+  * `ViceTuner` places its eboot hooks at `0x08f6b400..0x08f6b62f`, the slot `v1.2.2` moved to, so `cave_slot_ok()` refused every attach (`Cave slot ... occupied by another patch`): no Raw Aim, no auto-layer.
+  * Caves are now relocated at attach: `build_cave()` / `build_cam_cave()` / `build_pad_cave()` rewrite the rel32 fields (camera: state `@17`, camtime `@99`, ret `@180`; pad: `scePadReadState` call `@7`, state `@32`). Slot order: `0x08f6b400` / `0x08f6b500`, then `0x08f6a000` / `0x08f6a200`, then the first 16-byte aligned gap in `0x08f692e0..0x08f6c000` that is all zero with 16 guard bytes on each side. A hook already jumping to our cave is followed and reused, so the KBM and gyro payloads share one camera cave. Host-tested against every `VI-Patch` `caves.map` row + `ViceTuner`.
+* **Fix Issue #10 (radio / vehicle wheel — `kbm_bridge.c`):**
+  * Holding d-pad left (`LEFT`) now pauses Raw Aim like `L1` (weapon wheel), so the mouse moves the right stick and can pick in the radio / vehicle wheel.
+
 ### Released in `v1.2.2`
 * **PR #5 (Fixes Issue #3 — `F7` Stick Mode Arrow Keys):**
   * In `F7` Stick Mode (`e->arrows_rs`), arrow keys hold the Right Stick at full tilt (`127` cardinal, `90` diagonal) while pressed, overriding the mouse only while held and skipping their normal D-pad binding for lockpicking/hotwiring minigames; mouse aiming in Stick Mode is unchanged.
@@ -253,6 +261,9 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
    * **`VI-Patch` `caves.map` coexistence (Resolved in `v1.2.2`):** Earlier `0x08f6a000`/`0x08f6a200` caves overlapped `VI-Patch`'s optional `No clothing` (`0x8F6A000..0x8F6A1F5`), `Ultrawide` (`0x8F6A220..0x8F6A26C`), and `FOV` (`0x8F6A270..0x8F6A39E`). Relocating to `0x08f6b400` / `0x08f6b500` (inside `0x8F6B3B1..0x8F6B700`, verified all-zero in `eboot.elf`) makes our mod 100% disjoint from **all** `VI-Patch` options (`src/caves.map`) as well as `LPZ-Framegen v1.3.2+`.
    * **Right-stick float hook (unverified at runtime):** `CPad::Update` stores the processed right stick at `0x08412d39` (`vmovlps [rbx+0x38], xmm8`) and `0x08412ded` (`vmovlps [rbx+0x40], xmm2`); reported static address `0x0e063668`. Instructions are confirmed in `eboot.elf`, runtime address is not. Could replace the `F7` Stick Mode for minigames, but it is a rate (not a delta), so verify 1:1 feel with a read-only probe first.
    * **FOV-Scaled Sniper Scope Sensitivity (`kbm_gta6_rawaim.c`):** `ads_pct` currently applies one flat multiplier for all `L2` aiming and bypasses GTA VI's native FOV scaling, making zoomed sniper scopes feel overly fast. Next PS5 session: locate active camera FOV in `active_cam` (`*(g_camGameplayDirector + 0x230)`) and auto-scale raw aim sensitivity proportionally when FOV narrows (e.g., `tan(fov/2) / tan(ref_fov/2)`).
+   * **Issue #9 — car follow-cam ignores the 2.5s look-around hold:** `enabled = 2` does write `[rbx+0x3c0] = 1.0f` in cars too (confirmed by a user with a debugger), and bikes/bicycles honour it, but cars snap back at once. Lead: the car follow-cam re-centres through `0x4bd4bf4` -> `0x470e4a0` -> `0x472e900` (high-speed vehicle auto-align), which does not read `camLookAroundHelper` (`+0xaf4` / `[comp+0x348]`). Plan: disassemble `0x470e4a0` / `0x472e900`, find the re-centre gate (speed / timer threshold), and hold it while `RawAimState.enabled == 2`; softly, GTA V PC style (do not disable auto-centring). Testable with any car.
+   * **Issue #8 — detect lockpicking / hotwiring automatically (feature request):** today the player presses `F7` (Stick Mode) to enter and leave the minigame. Find a game flag that is set while the lockpick / hotwire minigame runs (diff memory around `g_camGameplayDirector` / the player ped / UI minigame state while hotwiring a parked car vs. driving), then switch Stick Mode on/off automatically like the auto-layer. Testable by stealing any parked car.
+   * **Issue #7 — wheelchair counts as a vehicle (parked):** `dir+0xc1c` is written at `0x1dcbd48` (change flag `dir+0xc1d`); the vehicle comes from `dir+0x298`, its model index from `[veh+0x9c]`, model info via `0x29d0`. The eboot has no vehicle names (only hashes in game data), so the wheelchair needs a live model-hash read from a player in that mission; then an "on-foot vehicles" list. Workaround: `F7` forces the on-foot layer (`WASD` = left stick).
 1. **Extended Playtest Polish:**
    * Collect feedback from extended gameplay testing (foot/car/bike/air/map/weapon-wheel edge cases, 2.5s vehicle follow-cam hold, `F6` VDA reconnect, gyro vehicle options) and polish if needed.
 2. **Future GTA VI Patch Porting:**
