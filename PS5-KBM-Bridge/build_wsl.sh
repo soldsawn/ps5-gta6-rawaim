@@ -10,10 +10,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SDK="${PS5_PAYLOAD_SDK:-/opt/ps5-payload-sdk}"
 UPSTREAM="$ROOT/Ghostcontrol-PS5-USB-Controller-Patcher"
 OUT="$ROOT/out"
-VER="$(sed -n 's/^#define KBM_VERSION "\(.*\)"/\1/p' "$ROOT/src/kbm_bridge.c")"
+VER="$(sed -n 's/^#define KBM_VERSION "\(.*\)"/\1/p' "$ROOT/src/kbm_bridge.c" | tr -d '\r')"
+REL="$(sed -n 's/^#define KBM_RELEASE "\([^"]*\)".*/\1/p' "$ROOT/src/kbm_bridge.c")"
+[[ -n "$REL" ]] || { echo "KBM_RELEASE not found in src/kbm_bridge.c" >&2; exit 1; }
 [[ -n "$VER" ]] || { echo "No encuentro KBM_VERSION en src/kbm_bridge.c" >&2; exit 1; }
 TAG="v${VER//./}"          # 0.13 -> v013 (ELF names)
-echo "PS5 KBM Bridge v$VER"
+echo "PS5 KBM Bridge v$VER - release $REL"
 
 printf '\n[1/7] Comprobando herramientas y SDK...\n'
 for cmd in git python3 make cc; do
@@ -68,6 +70,8 @@ rm -rf "$OUT/homebrew" "$OUT/etaHEN"
 mkdir -p "$OUT/etaHEN/payloads"
 cp "$OUT/ps5-kbm-bridge-$TAG.elf" "$OUT/etaHEN/payloads/ps5-kbm-bridge.elf"
 : > "$OUT/etaHEN/payloads/ps5-kbm-bridge.elf.auto_start"
+# Same bridge ELF under its release name.
+cp "$OUT/ps5-kbm-bridge-$TAG.elf" "$OUT/ps5-kbm-bridge-rawaim-v$REL.elf"
 
 printf '\n[7/7] Icono para ShadowMountPlus (app lanzadora PPSA51258)...\n'
 if [[ "${KBM_SKIP_LAUNCHER:-0}" == "1" ]]; then

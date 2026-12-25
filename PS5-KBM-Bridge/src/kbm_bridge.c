@@ -50,6 +50,7 @@
 #define KBM_DIAG_ONLY 0
 #endif
 #define KBM_VERSION "0.15.3"
+#define KBM_RELEASE "1.2.5"     /* release of the compiled ELF, bump on every change */
 
 extern void ghostpad_status_log(const char *fmt, ...);
 #define KLOG(...) ghostpad_status_log("[KBM] " __VA_ARGS__)
@@ -1666,7 +1667,7 @@ int kbm_bridge_start(kbm_inject_cb inject, kbm_notify_cb notify) {
     if (pthread_create(&d, NULL, remote_probe_thread, NULL) == 0) pthread_detach(d);
 #endif
     KLOG("firmware 0x%08x\n", (unsigned)kernel_get_fw_version());
-    KLOG("v" KBM_VERSION "%s started: profile=%s hz=%d auto_activate=%d native_switch=%d idle_exit_min=%d autostart_elf=%d\n",
+    KLOG("v" KBM_VERSION " (release " KBM_RELEASE ")%s started: profile=%s hz=%d auto_activate=%d native_switch=%d idle_exit_min=%d autostart_elf=%d\n",
          KBM_DIAG_ONLY ? " DIAG" : "", g_rt.profile, g_rt.hz, g_cfg.auto_activate, g_cfg.native_switch,
          g_cfg.idle_exit_min, file_exists(KBM_AUTOSTART_ELF));
     return 0;
