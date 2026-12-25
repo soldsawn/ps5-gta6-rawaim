@@ -349,6 +349,28 @@ static void test_vehicle_layers(void) {
         kb(&k, 0, 0x16, 0); kbm_frame(&k, 9, &f); assert(f.buttons == KBM_BTN_SQUARE); /* brake = Square */
         kb(&k, 0, 0, 0);
     }
+    /* Lockpicks: the mouse moves a stick position that stays put when the mouse stops */
+    {
+        KbmEngine h; kbm_init(&h); h.map.sens = 10;
+        uint8_t mr[4] = {0, 100, 0, 0};
+        kbm_mouse(&h, 0, mr, 4, 1000000); kbm_frame(&h, 2000000, &f); assert(f.rx > 128);
+        kbm_frame(&h, 900000000ull, &f); assert(f.rx == 128);               /* speed mode: back to the centre */
+        kbm_set_rs_hold(&h, 1); kbm_frame(&h, 900000001ull, &f); assert(f.rx == 128 && f.ry == 128);
+        kbm_mouse(&h, 0, mr, 4, 900000002ull);
+        kbm_frame(&h, 900000003ull, &f); assert(f.rx == 168 && f.ry == 128);
+        kbm_frame(&h, 60000000000ull, &f); assert(f.rx == 168 && f.ry == 128); /* one minute later: same place */
+        for (int i = 0; i < 20; ++i) kbm_mouse(&h, 0, mr, 4, 60000000001ull);
+        kbm_frame(&h, 60000000002ull, &f); assert(f.rx == 255 && f.ry == 128); /* full tilt, no wind-up */
+        uint8_t ml[4] = {0, (uint8_t)-100, 0, 0}, md[4] = {0, 0, 100, 0};
+        kbm_mouse(&h, 0, ml, 4, 60000000003ull); kbm_frame(&h, 60000000004ull, &f); assert(f.rx == 215);
+        for (int i = 0; i < 6; ++i) {
+            kbm_mouse(&h, 0, md, 4, 60000000005ull); kbm_frame(&h, 60000000006ull, &f);
+            int x = f.rx - 128, y = f.ry - 128; assert(x * x + y * y <= 127 * 127);   /* stays in the circle */
+        }
+        assert(f.ry > 230 && f.rx < 200);                                    /* turned towards the bottom */
+        h.arrows_rs = 1; kb(&h, 0, 0x50, 0); kbm_frame(&h, 60000000007ull, &f); assert(f.rx == 1 && f.ry == 128);
+        kb(&h, 0, 0, 0); kbm_reset_motion(&h); kbm_frame(&h, 60000000008ull, &f); assert(f.rx == 128 && f.ry == 128);
+    }
     /* GTA VI: GTA V keys, GTA VI Default-scheme buttons; every regional Title ID picks it */
     {
         const char *tids[] = { "PPSA01547", "PPSA38500", "PPSA29660" };
