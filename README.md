@@ -31,7 +31,7 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 ## Requirements
 
 * Jailbroken PS5 with `elfldr` (port `9021`) or etaHEN payload loader
-* **Grand Theft Auto VI (`PPSA38500` v01.002.001)**
+* **Grand Theft Auto VI (`PPSA38500` v01.002.001 or v01.003.001)**
 * USB Keyboard + USB Mouse connected to the PS5
 * Physical DualSense turned **OFF** (so GTA VI listens to the virtual DualSense created by the bridge)
 
