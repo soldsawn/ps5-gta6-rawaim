@@ -25,7 +25,7 @@ static void test_keys(void) {
     assert(kbm_key_from_name("mouse2") == KBM_KEY_MOUSE2 && kbm_key_from_name("") == 0);
     assert(kbm_key_from_name("BOGUS") == -1);
     assert(!strcmp(kbm_key_name(0x2c), "SPACE"));
-    assert(kbm_key_reserved(KBM_KEY_F6) && kbm_key_reserved(KBM_KEY_F7) && kbm_key_reserved(KBM_KEY_F12) && kbm_key_reserved(KBM_KEY_F8) && kbm_key_reserved(KBM_KEY_F9) && kbm_key_reserved(KBM_KEY_F11) && kbm_key_reserved(KBM_KEY_F10));
+    assert(kbm_key_reserved(KBM_KEY_F1) && kbm_key_reserved(KBM_KEY_F7) && kbm_key_reserved(KBM_KEY_F12) && kbm_key_reserved(KBM_KEY_F8) && kbm_key_reserved(KBM_KEY_F9) && kbm_key_reserved(KBM_KEY_F11) && kbm_key_reserved(KBM_KEY_F10));
 }
 
 static void test_re2r_defaults(void) {

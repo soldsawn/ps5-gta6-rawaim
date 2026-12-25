@@ -206,7 +206,7 @@ const char *kbm_tr(const char *es, const char *en) { return lang_en() ? en : es;
 /* Same arguments for both formats. */
 #define NOTIFY2(es, en, ...) do { if (g_notify) g_notify(lang_en() ? (en) : (es), __VA_ARGS__); } while (0)
 
-static int g_paused = 0;                 /* bridge paused (F6), guarded by g_lock */
+static int g_paused = 0;                 /* bridge paused (F1), guarded by g_lock */
 static void set_status(const char *s) { snprintf(g_rt.status, sizeof(g_rt.status), "%s", s); }
 static void refresh_status_locked(void) {
     if (g_stop_requested) set_status("stopped");
@@ -425,14 +425,14 @@ static int api_set_autostart(void *u, int on, char *msg, size_t n) {
     return rc;
 }
 
-/* ---------------------------------------------------------------- F6: controller swap */
+/* ---------------------------------------------------------------- F1: controller swap */
 /* GTA keeps the pad it opened until that pad disappears, so binding users is not
- * enough. F6 -> DualSense: pause = delete the virtual pad (GTA falls back to the
- * physical DualSense on Player 1). F6 -> keyboard/mouse: Ghostcontrol turns the
+ * enough. F1 -> DualSense: pause = delete the virtual pad (GTA falls back to the
+ * physical DualSense on Player 1). F1 -> keyboard/mouse: Ghostcontrol turns the
  * physical DualSense off (sceMbusDisconnectDevice) and only then the virtual pad is
  * created again, so GTA has to pick it up. A short PS press turns the DualSense on. */
-static int g_vda_ever = 0;                   /* virtual DualSense created at least once (F6 needs it) */
-static volatile int g_resume_req = 0;      /* F6 while paused: 1 = Ghostcontrol should turn the pad off */
+static int g_vda_ever = 0;                   /* virtual DualSense created at least once (F1 needs it) */
+static volatile int g_resume_req = 0;      /* F1 while paused: 1 = Ghostcontrol should turn the pad off */
 static volatile int g_padoff_notify = -1;   /* -1 none, 0 unknown pad, 1 turned off, 2 failed */
 int kbm_bridge_resume_take(void) {
     if (!g_resume_req) return 0;
@@ -727,7 +727,7 @@ static int reclaim_ifaces(int fd, const HidBootLayout *l, const char *path) {
 typedef struct {
     int owner;               /* worker index */
     unsigned mouse_logged, kb_logged;
-    int f6_was, f7_was, f8_was, f9_was, f10_was, f11_was, f12_was;
+    int f1_was, f7_was, f8_was, f9_was, f10_was, f11_was, f12_was;
 } KbmSinkCtx;
 
 static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uint64_t t_ns) {
@@ -778,10 +778,10 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
     if (kind == KBM_KIND_KEYBOARD) {
         ++g_win_kb;
         ++g_kb_since_take;
-        int slots = 0, f6 = 0, f7 = 0, f8 = 0, f9 = 0, f10 = 0, f11 = 0, f12 = 0;
+        int slots = 0, f1 = 0, f7 = 0, f8 = 0, f9 = 0, f10 = 0, f11 = 0, f12 = 0;
         for (int j = 2; j < 8; ++j) {
             if (buf[j]) ++slots;
-            if (buf[j] == KBM_KEY_F6) f6 = 1;
+            if (buf[j] == KBM_KEY_F1) f1 = 1;
             if (buf[j] == KBM_KEY_F7) f7 = 1;
             if (buf[j] == KBM_KEY_F8) f8 = 1;
             if (buf[j] == KBM_KEY_F9) f9 = 1;
@@ -821,11 +821,11 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
                                     "KBM: measuring the dead zone. The camera will turn slowly: click as soon as it starts moving (Esc cancels)"));
             }
         }
-        if (f6 && !c->f6_was && !KBM_DIAG_ONLY) {
+        if (f1 && !c->f1_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
-            if (!g_vda_ever) KLOG("F6 ignored: virtual DualSense not active yet\n");
-            else if (!g_paused) set_paused_locked(1, "F6");      /* delete virtual pad: DualSense takes over */
-            else if (!g_resume_req) { g_resume_req = 1; KLOG("F6: turn DualSense off, then resume\n"); }
+            if (!g_vda_ever) KLOG("F1 ignored: virtual DualSense not active yet\n");
+            else if (!g_paused) set_paused_locked(1, "F1");      /* delete virtual pad: DualSense takes over */
+            else if (!g_resume_req) { g_resume_req = 1; KLOG("F1: turn DualSense off, then resume\n"); }
             pthread_mutex_unlock(&g_lock);
         }
         if (f7 && !c->f7_was && !KBM_DIAG_ONLY) {
@@ -842,7 +842,7 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
             g_open_settings_req = 1;
             KLOG("F11 pressed: opening settings page in the PS5 browser\n");
         }
-        c->f6_was = f6; c->f7_was = f7; c->f8_was = f8; c->f9_was = f9; c->f10_was = f10; c->f11_was = f11; c->f12_was = f12;
+        c->f1_was = f1; c->f7_was = f7; c->f8_was = f8; c->f9_was = f9; c->f10_was = f10; c->f11_was = f11; c->f12_was = f12;
     } else {
         ++g_win_mouse;
         ++g_mouse_since_take;
@@ -1562,16 +1562,16 @@ static void *watch_thread(void *unused) {
             g_padoff_notify = -1;
             if (n == 0 || n == 2) NOTIFY("%s", kbm_tr("KBM: no pude apagar el DualSense. Mantene PS 10 s para apagarlo",
                                                       "KBM: couldn't turn the DualSense off. Hold its PS button for 10 s"));
-            else if (n == 3) NOTIFY("%s", kbm_tr("KBM: DualSense apagado. Teclado/mouse activo, F6 = DualSense",
-                                                 "KBM: DualSense turned off. Keyboard/mouse in control, F6 = DualSense"));
+            else if (n == 3) NOTIFY("%s", kbm_tr("KBM: DualSense apagado. Teclado/mouse activo, F1 = DualSense",
+                                                 "KBM: DualSense turned off. Keyboard/mouse in control, F1 = DualSense"));
         }
         if (g_pause_notify >= 0) {
             int on = g_pause_notify;
             g_pause_notify = -1;
-            if (on) NOTIFY("%s", kbm_tr("KBM: DualSense activo (pulsa PS si esta apagado). F6 = teclado/mouse",
-                                        "KBM: DualSense in control (press PS if it's off). F6 = keyboard/mouse"));
-            else NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo. F6 = DualSense",
-                                     "KBM: keyboard/mouse in control. F6 = DualSense"));
+            if (on) NOTIFY("%s", kbm_tr("KBM: DualSense activo (pulsa PS si esta apagado). F1 = teclado/mouse",
+                                        "KBM: DualSense in control (press PS if it's off). F1 = keyboard/mouse"));
+            else NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo. F1 = DualSense",
+                                     "KBM: keyboard/mouse in control. F1 = DualSense"));
         }
         if (dirty) save_config();
         if ((tick % 30) == 0) update_ip();
