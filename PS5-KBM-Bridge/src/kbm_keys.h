@@ -25,6 +25,7 @@
 #define KBM_KEY_UP    0x52
 #define KBM_KEY_LGUI  0xE3
 #define KBM_KEY_RGUI  0xE7
+#define KBM_KEY_F1   0x3A
 #define KBM_KEY_F6   0x3F
 #define KBM_KEY_F7   0x40
 #define KBM_KEY_F8   0x41
