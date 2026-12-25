@@ -2,7 +2,7 @@
 
 **By [`soldsawn`](https://github.com/soldsawn)** · Built on [`PS5-KBM-Bridge`](https://github.com/coru182/PS5-KBM-Bridge)
 
-Play **Grand Theft Auto VI (`PPSA38500`, `v01.002.001`)** on jailbroken PS5 with:
+Play **Grand Theft Auto VI (`PPSA38500`, `v01.002.001` and `v01.003.001`)** on jailbroken PS5 with:
 1. **`ps5-kbm-bridge-rawaim.elf`** — **True 1:1 raw mouse aim** (no right-stick emulation), full keyboard controls, and automatic on-foot / vehicle / menu switching.
 2. **`ps5-gta6-gyro.elf`** — **Direct 1:1 DualSense Gyro Aim** (injected straight into GTA VI's camera) and **Vehicle Gyro Steering** (`leftStick.x` tilt steering).
 
@@ -18,7 +18,7 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 * **Live-Memory Auto-Layer Switching:** Automatically switches between **On-Foot**, **Vehicle** (preserving manual **`B`** bike/aircraft mode), and **Pause/Map Menu** (`WASD` = Left Stick) directly from GTA VI memory (`g_camGameplayDirector+0x0c1c`) without needing to press `F` (manual `F` mode-toggle is gated while auto-layer is active to prevent desyncs).
 * **Smart Mode Switching:**
   * Holding **`Tab` (`L1`)** temporarily hands control back to the virtual right stick for the weapon wheel.
-  * Pressing **`F6` (Pause / Resume Bridge)** disconnects (deletes) the virtual DualSense and pauses Raw Aim so you can press the PS button on a physical DualSense to take over (e.g., for flying missions) without stopping the payload; pressing **`F6`** again automatically turns off the physical DualSense and reconnects the virtual DualSense cleanly with zero camera snap.
+  * Pressing **`F1` (Pause / Resume Bridge)** disconnects (deletes) the virtual DualSense and pauses Raw Aim so you can press the PS button on a physical DualSense to take over (e.g., for flying missions) without stopping the payload; pressing **`F1`** again automatically turns off the physical DualSense and reconnects the virtual DualSense cleanly with zero camera snap.
   * Pressing **`F7` (Minigame / Stick Mode)** temporarily pauses Raw Aim and switches to virtual sticks (`Mouse` / `Arrow Keys` = Right Stick, `WASD` = Left Stick) for **car lockpicking/hotwiring**, **pool aiming**, **fishing** (set Fishing controls to **Option 2** in GTA VI Settings), and **Chapter 1 pressure-washer (`L2+R2`)**. Press **`F7`** again to return to 1:1 Raw Aim and Auto-Layer.
   * **`V`** is bound to **Focus Mode (`L3+R3`)** so **`M` (`Touchpad`)** stays free for the Map.
   * **`F11` (Pointer / Settings mode)** or opening the pause menu automatically pauses raw aim and resyncs cleanly on return with zero camera jump.
@@ -31,7 +31,7 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 ## Requirements
 
 * Jailbroken PS5 with `elfldr` (port `9021`) or etaHEN payload loader
-* **Grand Theft Auto VI (`PPSA38500` v01.002.001)**
+* **Grand Theft Auto VI (`PPSA38500` v01.002.001 or v01.003.001)**
 * USB Keyboard + USB Mouse connected to the PS5
 * Physical DualSense turned **OFF** (so GTA VI listens to the virtual DualSense created by the bridge)
 

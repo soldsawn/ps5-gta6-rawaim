@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * GTA VI (PPSA38500 v01.002.001) Level 2 Direct 1:1 Raw Mouse Aim.
+ * GTA VI (PPSA38500 v01.002.001 / v01.003.001) Level 2 Direct 1:1 Raw Mouse Aim.
  * Injects raw mouse radians directly into camLookAroundHelper::Update
  * (0x4b97483 -> cave 0x8f6a000, state 0xe7c2100).
  */

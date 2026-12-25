@@ -70,10 +70,10 @@ static void klog_drain(void) {
 
 '''
     main = replace_once(main, marker, callback + marker, 'gc_main.c')
-    # F6 needs the mbus id of the physical DualSense (DEVICE_ADDED with a battery, seen
+    # F1 needs the mbus id of the physical DualSense (DEVICE_ADDED with a battery, seen
     # whenever it connects) to turn it off. Our own log lines end up in klog too: skip them.
     main = replace_once(main, 'static void parse_klog_line(const char *line) {\n    if (!strstr(line, "DEVICE_ADDED"))        return;\n    if (!strstr(line, "subType:22"))          return;\n',
-                        'static volatile uint64_t g_kbm_phys_dev = 0;  /* physical DualSense (F6 turns it off) */\n'
+                        'static volatile uint64_t g_kbm_phys_dev = 0;  /* physical DualSense (F1 turns it off) */\n'
                         'static volatile uint32_t g_kbm_max_ctr = 0;   /* newest mbus device counter seen */\n'
                         'static uint64_t parse_hex_str(const char *s);\n'
                         'static void parse_klog_line(const char *line) {\n'
@@ -160,11 +160,11 @@ static void klog_drain(void) {
             vda_created = 0;
             kbm_bridge_set_vda(0);
         }
-        /* F6 back to keyboard/mouse: GTA keeps the pad it has until it disappears, so
+        /* F1 back to keyboard/mouse: GTA keeps the pad it has until it disappears, so
          * turn the physical DualSense off first; the resume below recreates the virtual pad. */
         if (!KBM_DIAG_ONLY && kbm_bridge_resume_take()) {
             int k = kbm_pads_off_p1();
-            gp_log("KBM: F6 back to keyboard/mouse: DualSense turned off: %d\\n", k);
+            gp_log("KBM: F1 back to keyboard/mouse: DualSense turned off: %d\\n", k);
             kbm_bridge_padoff_result(k > 0 ? 1 : k == 0 ? 0 : 2);
             if (k > 0) usleep(500000);
             kbm_bridge_set_paused(0);
@@ -186,8 +186,8 @@ static void klog_drain(void) {
                 vda_created = 1;
                 if (!ever_activated) {
                     ever_activated = 1;
-                    notify(kbm_tr(KBM_TAG ": teclado/mouse activo. F6 = DualSense, ajustes: F11",
-                                      KBM_TAG ": keyboard/mouse active. F6 = DualSense, settings: F11"));
+                    notify(kbm_tr(KBM_TAG ": teclado/mouse activo. F1 = DualSense, ajustes: F11",
+                                      KBM_TAG ": keyboard/mouse active. F1 = DualSense, settings: F11"));
                 } else {
                     notify(kbm_tr(KBM_TAG ": DualSense virtual reconectado",
                                       KBM_TAG ": Virtual DualSense reconnected"));
@@ -196,8 +196,8 @@ static void klog_drain(void) {
                 gp_log("KBM: VDA create failed\\n");
                 if (ever_activated) {
                     kbm_bridge_set_paused(1);
-                    notify(kbm_tr(KBM_TAG ": No se pudo reconectar — apaga tu DualSense y pulsa F6",
-                                      KBM_TAG ": Reconnect failed — turn off your DualSense and press F6"));
+                    notify(kbm_tr(KBM_TAG ": No se pudo reconectar — apaga tu DualSense y pulsa F1",
+                                      KBM_TAG ": Reconnect failed — turn off your DualSense and press F1"));
                 } else {
                     break;
                 }
