@@ -50,7 +50,7 @@
 #define KBM_DIAG_ONLY 0
 #endif
 #define KBM_VERSION "0.15.3"
-#define KBM_RELEASE "1.2.5"     /* release of the compiled ELF, bump on every change */
+#define KBM_RELEASE "1.2.7"     /* release of the compiled ELF, bump on every change */
 
 extern void ghostpad_status_log(const char *fmt, ...);
 #define KLOG(...) ghostpad_status_log("[KBM] " __VA_ARGS__)
@@ -313,6 +313,7 @@ static volatile int g_pointer_notify = -1;   /* -1 none, 0 off, 1 on: shown by t
 static volatile int g_stick_notify = -1;     /* -1 none, 0 off, 1 on: shown by the watcher */
 static volatile int g_pause_notify = -1;     /* -1 none, 0 off, 1 on: shown by the watcher */
 static int g_stick_mode = 0;                 /* minigame stick mode (F7), guarded by g_lock */
+static int g_stick_auto = 0;                 /* stick mode was switched on by the lockpick detection */
 static volatile int g_open_settings_req = 0;  /* F11: the watcher opens the settings page */
 static void set_pointer_locked(int on, const char *why) {
     if (g_engine.pointer_mode == on) return;
@@ -325,6 +326,7 @@ static void set_pointer_locked(int on, const char *why) {
 static void set_stick_locked(int on, const char *why) {
     if (g_stick_mode == on) return;
     g_stick_mode = on;
+    g_stick_auto = 0;
     g_rt.stick_mode = on;
     g_engine.arrows_rs = on;
     kbm_reset_motion(&g_engine);
@@ -526,9 +528,24 @@ static void *inject_thread(void *unused) {
         int raw_st = gta6_rawaim_status();
         int in_veh = 0, in_menu = 0;
         int auto_ok = gta6_rawaim_auto_state(&in_veh, &in_menu);
+        int lockpick, rs_hold;
+        gta6_rawaim_minigame(&lockpick, &rs_hold);
+        static int prev_lockpick = 0;
+        if (f.buttons & (KBM_BTN_L1 | KBM_BTN_LEFT)) lockpick = prev_lockpick;   /* a wheel is open */
         static int prev_in_veh = -1, prev_force_foot = -1, saved_veh_layer = KBM_LAYER_VEHICLE;
         pthread_mutex_lock(&g_lock);
         g_rt.gta6_rawaim = raw_st;
+        /* Lockpick started / ended: same as F7. Only on the change, so F7 still overrides it. */
+        if (lockpick != prev_lockpick) {
+            prev_lockpick = lockpick;
+            if (lockpick && !g_stick_mode && !g_engine.pointer_mode) {
+                set_stick_locked(1, "lockpick detected");
+                g_stick_auto = 1;
+            } else if (!lockpick && g_stick_auto) {
+                set_stick_locked(0, "lockpick ended");
+            }
+        }
+        kbm_set_rs_hold(&g_engine, g_stick_mode && rs_hold);
         int use_auto = is_gta6 && auto_ok && !g_overlay && g_engine.map.has_layers;
         g_engine.auto_layer = use_auto;
         if (use_auto) {
