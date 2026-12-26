@@ -50,7 +50,7 @@
 #define KBM_DIAG_ONLY 0
 #endif
 #define KBM_VERSION "0.15.3"
-#define KBM_RELEASE "1.2.6"     /* release of the compiled ELF, bump on every change */
+#define KBM_RELEASE "1.2.7"     /* release of the compiled ELF, bump on every change */
 
 extern void ghostpad_status_log(const char *fmt, ...);
 #define KLOG(...) ghostpad_status_log("[KBM] " __VA_ARGS__)

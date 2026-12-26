@@ -35,8 +35,10 @@ typedef struct {
     uint64_t dir_inveh;            /* offset of the in-vehicle flag in the director */
     uint64_t sig;                  /* code that writes that flag; 0 = no check */
     uint64_t controls;             /* control table: u32 count, then pointer */
-    /* follow-cam auto-centre hook; all 0 = not ported to this version */
+    /* follow-cam auto-centre hook */
     uint64_t fc_hook, fc_ret, fc_skip, fc_cave, gametime;
+    const uint8_t *fc_orig;        /* the 11 bytes replaced at fc_hook */
+    int cam_hold;                  /* 1: the camera cave also acts on enabled == 2 */
 } GameBuild;
 
 /* 01.003.001: the director update (RVA 0x1a8ea30) still stores the in-vehicle
@@ -48,13 +50,24 @@ static const uint8_t SIG_1003[22] = {
     0x41, 0x88, 0x81, 0x1c, 0x0c, 0x00, 0x00
 };
 
+/* camFollowAutoCenter::Update at the hook: load the count, leave if it is zero. The two
+ * versions differ only in the register (ecx / eax) and in the jump distance. */
+static const uint8_t FC_ORIG_1002[11] = {   /* mov ecx,[rbx+0xc]; test ecx,ecx; je 0x1141752 */
+    0x8b, 0x4b, 0x0c, 0x85, 0xc9, 0x0f, 0x84, 0xbd, 0x07, 0x00, 0x00
+};
+static const uint8_t FC_ORIG_1003[11] = {   /* mov eax,[rbx+0xc]; test eax,eax; je 0x97592c */
+    0x8b, 0x43, 0x0c, 0x85, 0xc0, 0x0f, 0x84, 0xb9, 0x07, 0x00, 0x00
+};
+
 static const GameBuild BUILDS[] = {
     { "01.002.001", 0x04b97483ull, 0x08f6b400ull, 0x08f6a000ull, 0x0e799610ull, 0x0e7c2100ull,
       0x08f692e0ull, 0x08f6c000ull, 0x0adb8a30ull, 0x0c1cull, 0,
-      0x0d7b30ecull, 0x01140f8aull, 0x01140f95ull, 0x01141752ull, 0x08f6b640ull, 0x0e768850ull },
+      0x0d7b30ecull, 0x01140f8aull, 0x01140f95ull, 0x01141752ull, 0x08f6b640ull, 0x0e768850ull,
+      FC_ORIG_1002, 1 },
     { "01.003.001", 0x04a5d113ull, 0x08eca000ull, 0x08ecb700ull, 0x0e6b5d30ull, 0x0dba3a00ull,
       0x08ec9300ull, 0x08ecc000ull, 0x0ad0fd40ull, 0x0c1cull, 0x01a8ee48ull,
-      0x0d6cef2cull, 0, 0, 0, 0, 0 },
+      0x0d6cef2cull, 0x00975168ull, 0x00975173ull, 0x0097592cull, 0x08ecb900ull, 0x0e684f60ull,
+      FC_ORIG_1003, 0 },
 };
 static const GameBuild *g_b = &BUILDS[0];   /* the running version */
 
@@ -111,11 +124,6 @@ static const uint8_t CAVE_BYTES[184] = {
     0xd8, 0xbf, 0xc2, 0xfb
 };
 
-/* mov ecx,[rbx+0xc]; test ecx,ecx; je 0x1141752 */
-static const uint8_t FC_ORIG_BYTES[11] = {
-    0x8b, 0x4b, 0x0c, 0x85, 0xc9, 0x0f, 0x84, 0xbd, 0x07, 0x00, 0x00
-};
-
 /* Holds the auto-centring while RawAimState.enabled == 2 (issue #9). Update decides whether
  * the player is looking around from the pad's right stick, the stick speed or the
  * look-around flag, depending on the vehicle's camera metadata, so setting the flag is not
@@ -139,6 +147,8 @@ static const uint8_t FC_CAVE_BYTES[163] = {
     0x60, 0x1d, 0xf8, 0x8b, 0x4b, 0x0c, 0x85, 0xc9, 0x0f, 0x84, 0x74, 0x60,
     0x1d, 0xf8, 0xe9, 0xb2, 0x58, 0x1d, 0xf8
 };
+#define CAVE_HOLD_CMP  154   /* offset of "cmp dword [rax+4], 2" in CAVE_BYTES */
+#define FC_CAVE_REPLAY 147   /* offset of the replayed instructions in FC_CAVE_BYTES */
 #define GTA6_CAVE_MAX sizeof(CAVE_BYTES) /* the larger of the two caves */
 _Static_assert(sizeof(FC_CAVE_BYTES) <= GTA6_CAVE_MAX, "cave buffer too small");
 
@@ -294,6 +304,10 @@ static void build_cave(uint64_t cave_rva, uint8_t *out) {
     put_rel32(out, cave_rva, 17, g_b->state);
     put_rel32(out, cave_rva, 99, g_b->camtime);
     put_rel32(out, cave_rva, 180, g_b->hook + 13);
+    /* On 01.003.001 writing the look-around flag on every held frame stopped the mouse
+     * camera, so the camera cave must treat enabled == 2 like 1: change its
+     * "cmp dword [rax+4], 2" so it never matches. The follow-cam cave still sees 2. */
+    if (!g_b->cam_hold) out[CAVE_HOLD_CMP + 3] = 0x7f;
 }
 
 static void build_fc_cave(uint64_t cave_rva, uint8_t *out) {
@@ -303,6 +317,7 @@ static void build_fc_cave(uint64_t cave_rva, uint8_t *out) {
     put_rel32(out, cave_rva, 143, g_b->fc_skip);
     put_rel32(out, cave_rva, 154, g_b->fc_skip);
     put_rel32(out, cave_rva, 159, g_b->fc_ret);
+    memcpy(out + FC_CAVE_REPLAY, g_b->fc_orig, 5);   /* the replayed mov + test */
 }
 
 /* jmp cave, padded with nops to the n bytes it replaces. */
@@ -393,11 +408,7 @@ static int select_build_locked(void) {
  * vehicles while the mouse moves. pad = the .text padding as it is now. */
 static void hook_follow_cam_locked(const uint8_t *pad) {
     const uint64_t preferred[] = { g_b->fc_cave };
-    uint8_t cur[sizeof(FC_ORIG_BYTES)], patch[sizeof(FC_ORIG_BYTES)], cave[sizeof(FC_CAVE_BYTES)];
-    if (!g_b->fc_hook) {
-        RLOG("Follow-cam hold off: not ported to GTA6 %s\n", g_b->version);
-        return;
-    }
+    uint8_t cur[11], patch[11], cave[sizeof(FC_CAVE_BYTES)];
     if (phys_rw(g_base + g_b->fc_hook, cur, sizeof(cur), 0) != 0) return;
 
     if (cur[0] == 0xe9) {   /* ours, left by an earlier run? */
@@ -415,7 +426,7 @@ static void hook_follow_cam_locked(const uint8_t *pad) {
             }
         }
     }
-    if (memcmp(cur, FC_ORIG_BYTES, sizeof(cur)) != 0) {
+    if (memcmp(cur, g_b->fc_orig, sizeof(cur)) != 0) {
         RLOG("Follow-cam hold off: signature mismatch (other GTA6 version, or another mod hooks it)\n");
         return;
     }
@@ -687,9 +698,9 @@ int gta6_rawaim_update_active(int is_gta6_title, int pointer_mode,
                !pointer_mode && !mouse_dpad && !calib_active && !l1_held && !stick_mode;
     uint32_t want_en = 0u;
     if (want) {
-        /* The vehicle look-around hold (enabled = 2) was never active on
-         * 01.003.001 while the mouse worked, so it stays off there. */
-        int hold = g_b != &BUILDS[1] && g_in_vehicle && g_last_mouse_ns != 0 &&
+        /* enabled = 2: vehicle look-around hold. Where the camera cave ignores it, it
+         * only matters to the follow-cam hook. */
+        int hold = (g_b->cam_hold || g_fc_hooked) && g_in_vehicle && g_last_mouse_ns != 0 &&
                    (raw_mono_ns() - g_last_mouse_ns) < GTA6_VEH_HOLD_NS;
         want_en = hold ? 2u : 1u;
     }
@@ -806,7 +817,7 @@ void gta6_rawaim_shutdown(void) {
         usleep(25000);
         phys_rw(g_base + g_b->hook, (void *)ORIG_BYTES, sizeof(ORIG_BYTES), 1);
         if (g_fc_hooked)
-            phys_rw(g_base + g_b->fc_hook, (void *)FC_ORIG_BYTES, sizeof(FC_ORIG_BYTES), 1);
+            phys_rw(g_base + g_b->fc_hook, (void *)g_b->fc_orig, 11, 1);
         RLOG("Hook restored cleanly on shutdown\n");
         detach_locked();
     }
