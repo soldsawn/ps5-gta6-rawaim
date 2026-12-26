@@ -87,6 +87,8 @@ typedef struct {
     int layer;               /* KBM_LAYER_FOOT / KBM_LAYER_VEHICLE */
     int auto_layer;          /* 1 = live-memory auto-layer owns foot/vehicle (ignore F toggle) */
     int arrows_rs;           /* 1 = minigame stick mode: arrow keys drive the right stick (held, full tilt) */
+    int rs_hold;             /* 1 = the mouse moves a stick POSITION that stays where it is left (lockpicks) */
+    int32_t hold_x, hold_y;  /* that position, 1/1000 stick units, inside a circle of 127 */
     /* mouse_dpad: accumulated counts and the current D-pad step */
     int32_t dpad_ax, dpad_ay;
     uint64_t dpad_last_move, dpad_until, dpad_next;
@@ -108,6 +110,7 @@ int  kbm_keyboard(KbmEngine *e, int owner, const uint8_t *report, size_t n);
 int  kbm_mouse(KbmEngine *e, int owner, const uint8_t *report, size_t n, uint64_t t_ns);
 void kbm_disconnect(KbmEngine *e, int owner);
 void kbm_reset_motion(KbmEngine *e);
+void kbm_set_rs_hold(KbmEngine *e, int on);   /* a change starts from the centre */
 void kbm_set_layer(KbmEngine *e, int layer);
 void kbm_calib_start(KbmEngine *e, uint64_t t_ns);
 #define KBM_CALIB_STEP_NS   60000000ull   /* one stick unit every 60 ms */

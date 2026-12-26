@@ -118,6 +118,17 @@ int kbm_keyboard(KbmEngine *e, int owner, const uint8_t *r, size_t n) {
     return 1;
 }
 
+/* Held stick position: at sensitivity 10 about 320 mouse counts go from the centre to full tilt. */
+#define KBM_HOLD_SCALE 40
+#define KBM_HOLD_MAX   127000
+static long isqrt(long v);
+
+void kbm_set_rs_hold(KbmEngine *e, int on) {
+    if (e->rs_hold == on) return;
+    e->rs_hold = on;
+    e->hold_x = e->hold_y = 0;
+}
+
 int kbm_mouse(KbmEngine *e, int owner, const uint8_t *r, size_t n, uint64_t t_ns) {
     if (!r || n < 3 || owner < 0) return 0;
     if (e->mouse_owner >= 0 && e->mouse_owner != owner) {
@@ -139,6 +150,13 @@ int kbm_mouse(KbmEngine *e, int owner, const uint8_t *r, size_t n, uint64_t t_ns
         e->ring[i].t = t_ns; e->ring[i].dx = (int16_t)dx; e->ring[i].dy = (int16_t)dy;
         e->ring_head = (i + 1) % KBM_MOUSE_RING;
         if (e->ring_n < KBM_MOUSE_RING) ++e->ring_n;
+        if (e->rs_hold) {
+            int k = clampi(e->map.sens, 1, 50) * KBM_HOLD_SCALE;
+            long x = (long)e->hold_x + dx * k, y = (long)e->hold_y + dy * k;
+            long r = isqrt(x * x + y * y);
+            if (r > KBM_HOLD_MAX) { x = x * KBM_HOLD_MAX / r; y = y * KBM_HOLD_MAX / r; }
+            e->hold_x = (int32_t)x; e->hold_y = (int32_t)y;
+        }
     }
     if (n >= 4 && r[3]) {
         uint64_t until = t_ns + (uint64_t)e->map.wheel_ms * 1000000ull;
@@ -170,6 +188,7 @@ void kbm_reset_motion(KbmEngine *e) {
     e->dpad_ax = e->dpad_ay = 0;
     e->dpad_mask = 0; e->dpad_until = e->dpad_next = 0;
     e->ring_n = 0;
+    e->hold_x = e->hold_y = 0;
     e->wheel_up_until = e->wheel_down_until = 0;
 }
 
@@ -180,7 +199,7 @@ void kbm_capture_cancel(KbmEngine *e) { e->capture_armed = 0; }
 /* stick units (-127..127) from a velocity in counts/ms.
  * sens_pct = sensitivity * 100 (so ADS multipliers keep precision). */
 static long isqrt(long v) {
-    long r = 0, b = 1L << 30;
+    long r = 0, b = 1L << 40;
     while (b > v) b >>= 2;
     while (b) {
         if (v >= r + b) { v -= r + b; r = (r >> 1) + b; } else r >>= 1;
@@ -338,6 +357,11 @@ void kbm_frame(KbmEngine *e, uint64_t t_ns, KbmFrame *o) {
     if (e->map.invert_y) ry = -ry;
     o->rx = (uint8_t)(128 + clampi(rx, -127, 127));
     o->ry = (uint8_t)(128 + clampi(ry, -127, 127));
+
+    if (e->rs_hold) {                                  /* position, not speed: no return to the centre */
+        o->rx = (uint8_t)(128 + e->hold_x / 1000);
+        o->ry = (uint8_t)(128 + e->hold_y / 1000);
+    }
 
     if (e->arrows_rs) {                                /* minigames: arrows hold the right stick */
         int ax = kbm_is_down(e, KBM_KEY_RIGHT) - kbm_is_down(e, KBM_KEY_LEFT);

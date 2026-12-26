@@ -21,5 +21,8 @@ veh:
 gyro:
 	$(CC) $(CFLAGS) -o gyro-probe.elf probe_gyro.c
 
+memread:
+	$(CC) $(CFLAGS) -o memread-probe.elf probe_memread.c
+
 clean:
-	rm -f rawaim-probe.elf kbm-probe.elf kbm-probe2.elf kbm-probe3.elf veh-probe.elf gyro-probe.elf
+	rm -f rawaim-probe.elf kbm-probe.elf kbm-probe2.elf kbm-probe3.elf veh-probe.elf gyro-probe.elf memread-probe.elf
