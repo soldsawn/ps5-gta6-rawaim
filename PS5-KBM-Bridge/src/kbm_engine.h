@@ -86,6 +86,7 @@ typedef struct {
     int pointer_mode;
     int layer;               /* KBM_LAYER_FOOT / KBM_LAYER_VEHICLE */
     int auto_layer;          /* 1 = live-memory auto-layer owns foot/vehicle (ignore F toggle) */
+    int in_vehicle;          /* 1 = live-memory says player is in a vehicle and not in menu/stick (gates B when auto_layer=1) */
     int arrows_rs;           /* 1 = minigame stick mode: arrow keys drive the right stick (held, full tilt) */
     int rs_hold;             /* 1 = the mouse moves a stick POSITION that stays where it is left (lockpicks) */
     int32_t hold_x, hold_y;  /* that position, 1/1000 stick units, inside a circle of 127 */

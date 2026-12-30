@@ -8,7 +8,9 @@
 #include "../src/kbm_config.h"
 #include "../src/kbm_keys.h"
 #include "../src/hid_boot.h"
+#include "../src/kbm_hidfix.h"
 #include "../src/kbm_pad.h"
+#include "../src/kbm_gta6_rawaim.h"
 
 #define MS(x) ((uint64_t)(x) * 1000000ull)
 
@@ -727,6 +729,102 @@ static void test_xbox_pad(void) {
     assert(!(f.buttons & KBM_BTN_PS));
 }
 
+static void test_hidfix(void) {
+    KbmMouseFmt f;
+    uint8_t out[4];
+    int sw = 0;
+    /* Known Razer HyperSpeed receiver: immediate 16-bit X/Y + carry for fast flicks */
+    kbm_mouse_fmt_init(&f, 0x1532, 0x00b9);
+    assert(f.known == 1 && f.mode == KBM_MFMT_HID16);
+    /* dx = +200 (0x00c8), dy = -250 (0xff06), buttons = 0x01, wheel = 0xff */
+    uint8_t r1[8] = { 0x01, 0x00, 0x00, 0xff, 0xc8, 0x00, 0x06, 0xff };
+    assert(kbm_mouse_fix(&f, r1, 8, out, &sw) == 1 && sw == 0);
+    assert(out[0] == 0x01 && (int8_t)out[1] == 127 && (int8_t)out[2] == -127 && out[3] == 0xff);
+    /* Next report with 0 movement drains carry (+73, -123) */
+    uint8_t r0[8] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    assert(kbm_mouse_fix(&f, r0, 8, out, &sw) == 1);
+    assert((int8_t)out[1] == 73 && (int8_t)out[2] == -123);
+
+    /* Unknown mouse: auto-detects after 24 changing 16-bit reports with boot X/Y == 0 */
+    kbm_mouse_fmt_init(&f, 0x1234, 0x5678);
+    assert(f.known == 0 && f.mode == KBM_MFMT_UNKNOWN);
+    for (int i = 1; i <= 23; ++i) {
+        uint8_t rr[8] = { 0, 0, 0, 0, (uint8_t)i, 0, 0, 0 };
+        assert(kbm_mouse_fix(&f, rr, 8, out, &sw) == 0 && sw == 0);
+    }
+    uint8_t r24[8] = { 0x02, 0, 0, 0, 24, 0, 0xf6, 0xff }; /* dx=+24, dy=-10 */
+    assert(kbm_mouse_fix(&f, r24, 8, out, &sw) == 1 && sw == KBM_MFMT_HID16);
+    assert(out[0] == 0x02 && (int8_t)out[1] == 24 && (int8_t)out[2] == -10);
+    /* Boot X/Y movement switches back to boot mode */
+    uint8_t rboot[4] = { 0, 5, 0, 0 };
+    assert(kbm_mouse_fix(&f, rboot, 4, out, &sw) == 0 && sw == KBM_MFMT_BOOT && f.mode == KBM_MFMT_BOOT);
+
+    /* Macro keyboard report filtering */
+    assert(kbm_keyboard_ignore(4, 0) == 1);
+    assert(kbm_keyboard_ignore(8, 0) == 0);
+    assert(kbm_keyboard_ignore(8, 1) == 0);
+    assert(kbm_keyboard_ignore(16, 0) == 0);
+    assert(kbm_keyboard_ignore(16, 1) == 1);
+}
+
+static void test_gta6_auto_layer_and_wheelchair(void) {
+    KbmConfig c; kbm_config_defaults(&c);
+    KbmEngine e; kbm_init(&e); load_profile(&e, &c, "gta6");
+    e.auto_layer = 1;
+    e.in_vehicle = 0;
+    /* On foot under auto_layer: both F (0x09) and B (0x05) leave layer on FOOT */
+    kb(&e, 0, 0x09, 0); kb(&e, 0, 0, 0);
+    assert(e.layer == KBM_LAYER_FOOT);
+    kb(&e, 0, 0x05, 0); kb(&e, 0, 0, 0);
+    assert(e.layer == KBM_LAYER_FOOT);
+    /* In vehicle under auto_layer: B cycles car -> bike -> air -> foot -> car */
+    e.in_vehicle = 1;
+    kbm_set_layer(&e, KBM_LAYER_VEHICLE);
+    assert(e.layer == KBM_LAYER_VEHICLE);
+    kb(&e, 0, 0x05, 0); kb(&e, 0, 0, 0); assert(e.layer == KBM_LAYER_BIKE);
+    kb(&e, 0, 0x05, 0); kb(&e, 0, 0, 0); assert(e.layer == KBM_LAYER_AIR);
+    kb(&e, 0, 0x05, 0); kb(&e, 0, 0, 0); assert(e.layer == KBM_LAYER_FOOT); /* wheelchair */
+    kb(&e, 0, 0x05, 0); kb(&e, 0, 0, 0); assert(e.layer == KBM_LAYER_VEHICLE);
+}
+
+static void test_gta6_vehicle_learning(void) {
+    const char *path = "/tmp/test_gta6_vehicles.txt";
+    remove(path);
+    gta6_rawaim_load_learned(path); /* missing file resets cleanly */
+    gta6_rawaim_learn_for("01.002.001", 0x0a112233u, KBM_LAYER_FOOT);
+    gta6_rawaim_learn_for("01.002.001", 0x0a445566u, KBM_LAYER_BIKE);
+    gta6_rawaim_learn_for("01.002.001", 0x0a778899u, KBM_LAYER_BOTH); /* invalid: ignored */
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a112233u) == KBM_LAYER_FOOT);
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a445566u) == KBM_LAYER_BIKE);
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a778899u) == -1);
+    assert(gta6_rawaim_lookup_for("01.003.001", 0x0a112233u) == -1); /* build-scoped */
+    gta6_rawaim_save_learned_if_dirty(path);
+
+    /* Reload from disk */
+    gta6_rawaim_load_learned(path);
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a112233u) == KBM_LAYER_FOOT);
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a445566u) == KBM_LAYER_BIKE);
+
+    /* Learning KBM_LAYER_VEHICLE removes the override cleanly */
+    gta6_rawaim_learn_for("01.002.001", 0x0a445566u, KBM_LAYER_VEHICLE);
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a445566u) == -1);
+    gta6_rawaim_save_learned_if_dirty(path);
+    gta6_rawaim_load_learned(path);
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a445566u) == -1);
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a112233u) == KBM_LAYER_FOOT);
+
+    /* Legacy 2-column file format compatibility + bogus entry rejection */
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    fprintf(f, "# comment\n0a998877 air\n0a111111 bogus\n01.003.001 0b223344 foot\n");
+    fclose(f);
+    gta6_rawaim_load_learned(path);
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a998877u) == KBM_LAYER_AIR);
+    assert(gta6_rawaim_lookup_for("01.002.001", 0x0a111111u) == -1);
+    assert(gta6_rawaim_lookup_for("01.003.001", 0x0b223344u) == KBM_LAYER_FOOT);
+    remove(path);
+}
+
 int main(void) {
     test_keys();
     test_re2r_defaults();
@@ -743,6 +841,9 @@ int main(void) {
     test_custom_profiles();
     test_xbox_pad();
     test_two_devices();
-    puts("PASS: keys, RE2R/Requiem defaults, combos, wheel, rate-independent mouse, capture, config INI/JSON, title DB + auto profile, vehicle layers, PS5 menu profile, stick shaping + dead-zone finder, HID parser, custom profiles import/export, Xbox pads, two keyboard/mouse devices");
+    test_hidfix();
+    test_gta6_auto_layer_and_wheelchair();
+    test_gta6_vehicle_learning();
+    puts("PASS: keys, RE2R/Requiem defaults, combos, wheel, rate-independent mouse, capture, config INI/JSON, title DB + auto profile, vehicle layers, PS5 menu profile, stick shaping + dead-zone finder, HID parser, custom profiles import/export, Xbox pads, two keyboard/mouse devices, HID16/macro fix, GTA6 wheelchair + vehicle learning");
     return 0;
 }

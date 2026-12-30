@@ -10,7 +10,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SDK="${PS5_PAYLOAD_SDK:-/opt/ps5-payload-sdk}"
 UPSTREAM="$ROOT/Ghostcontrol-PS5-USB-Controller-Patcher"
 OUT="$ROOT/out"
-VER="$(sed -n 's/^#define KBM_VERSION "\(.*\)"/\1/p' "$ROOT/src/kbm_bridge.c")"
+VER="$(sed -n 's/^#define KBM_VERSION "\(.*\)"/\1/p' "$ROOT/src/kbm_bridge.c" | tr -d '\r')"
 [[ -n "$VER" ]] || { echo "No encuentro KBM_VERSION en src/kbm_bridge.c" >&2; exit 1; }
 TAG="v${VER//./}"          # 0.13 -> v013 (ELF names)
 echo "PS5 KBM Bridge v$VER"
@@ -24,6 +24,10 @@ if [[ ! -f "$SDK/toolchain/prospero.mk" ]]; then
   exit 1
 fi
 export PS5_PAYLOAD_SDK="$SDK"
+# Firmware 14.xx needs a Payload SDK from Dec 2026 or newer (14.42 support); older ones stop at 13.60
+if ! python3 -c "import sys;sys.exit(0 if b'\x00\x00\x42\x14' in open('$SDK/target/lib/crt1.o','rb').read() else 1)" 2>/dev/null; then
+  echo "WARNING: PS5 Payload SDK at $SDK has no 14.xx support. Update from https://github.com/ps5-payload-dev/sdk" >&2
+fi
 
 printf '\n[2/7] Generando perfiles de juegos, base de titulos y pagina web...\n'
 python3 "$ROOT/tools/gen_builtin.py"

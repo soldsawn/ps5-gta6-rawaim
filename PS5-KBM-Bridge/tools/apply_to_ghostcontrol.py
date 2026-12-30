@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-FILE_NAMES = ["hid_boot.c", "hid_boot.h", "kbm_engine.c", "kbm_engine.h",
+FILE_NAMES = ["hid_boot.c", "hid_boot.h", "kbm_hidfix.c", "kbm_hidfix.h", "kbm_engine.c", "kbm_engine.h",
               "kbm_usbfs.c", "kbm_usbfs.h", "kbm_keys.c", "kbm_keys.h",
               "kbm_config.c", "kbm_config.h", "kbm_builtin_gen.c", "kbm_builtin_gen.h", "kbm_api.c", "kbm_api.h",
               "kbm_http.c", "kbm_http.h", "kbm_webui_gen.h",
@@ -292,7 +292,7 @@ def patched_makefile(mk: str) -> str:
                       'CFLAGS  += $(KBM_CFLAGS) -D__PROSPERO__', 'Makefile')
     mk = replace_once(mk,
             'SRC := gc_main.c shellui_pad.c usb_helpers.c controller_nintendo.c controller_xbox.c',
-            'SRC := gc_main.c shellui_pad.c usb_helpers.c controller_nintendo.c controller_xbox.c kbm_engine.c hid_boot.c kbm_usbfs.c kbm_keys.c kbm_config.c kbm_builtin_gen.c kbm_api.c kbm_http.c kbm_bridge.c kbm_custom.c kbm_profiles_io.c kbm_pad.c kbm_gta6_rawaim.c',
+            'SRC := gc_main.c shellui_pad.c usb_helpers.c controller_nintendo.c controller_xbox.c kbm_engine.c hid_boot.c kbm_hidfix.c kbm_usbfs.c kbm_keys.c kbm_config.c kbm_builtin_gen.c kbm_api.c kbm_http.c kbm_bridge.c kbm_custom.c kbm_profiles_io.c kbm_pad.c kbm_gta6_rawaim.c',
             'Makefile')
     mk = replace_once(mk, 'LDFLAGS += -lScePad -lSceUserService',
                       'LDFLAGS += -lScePad -lSceUserService -lSceSystemService', 'Makefile')

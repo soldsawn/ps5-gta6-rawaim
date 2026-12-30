@@ -11,8 +11,8 @@ all: test_kbm test_usbfs
 	cd .. && python3 tools/gen_builtin.py
 ../src/kbm_webui_gen.h: ../web/index.html ../tools/embed_web.py
 	cd .. && python3 tools/embed_web.py
-test_kbm: test_kbm.c $(CORE) ../src/hid_boot.c | $(GEN)
-	$(CC) $(CFLAGS) -o $@ test_kbm.c $(CORE) ../src/hid_boot.c
+test_kbm: test_kbm.c $(CORE) ../src/hid_boot.c ../src/kbm_hidfix.c ../src/kbm_gta6_rawaim.c | $(GEN)
+	$(CC) $(CFLAGS) -DKBM_HOST_TEST -o $@ test_kbm.c $(CORE) ../src/hid_boot.c ../src/kbm_hidfix.c ../src/kbm_gta6_rawaim.c
 test_usbfs: test_usbfs.c ../src/kbm_usbfs.c $(CORE) fake_usb_ioctl.h | $(GEN)
 	$(CC) $(CFLAGS) -DKBM_HOST_TEST -I. -o $@ test_usbfs.c ../src/kbm_usbfs.c $(CORE)
 test: all

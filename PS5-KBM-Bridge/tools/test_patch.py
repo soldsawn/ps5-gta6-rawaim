@@ -49,5 +49,5 @@ sp = patched_shellui_pad('static intptr_t\nresolve_sym(pid_t pid, uint32_t h, co
                          'static int64_t\npt_call(pid_t pid, intptr_t fn) { return 0; }\n'
                          'int\nshellui_pad_force_bind(uint64_t virtualDeviceId, int32_t userId) { return 0; }\n')
 assert 'shellui_pad_disconnect_ds_range(uint32_t lo' in sp
-assert '-lSceSystemService' in mk and 'kbm_http.c' in mk
+assert '-lSceSystemService' in mk and 'kbm_http.c' in mk and 'kbm_hidfix.c' in mk
 print('PASS: local Ghostcontrol patch anchors')
