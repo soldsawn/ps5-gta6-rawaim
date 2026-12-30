@@ -43,7 +43,7 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 1. Turn off your physical DualSense controller.
 2. Send `ps5-kbm-bridge-rawaim.elf` to your PS5 via `elfldr` (port `9021`).
 3. Press any key on the keyboard and move the mouse until you see **`DualSense active`** on screen.
-4. Launch or switch to **GTA VI (`PPSA38500`)** — raw mouse aim attaches automatically.
+4. Launch or switch to **GTA VI (`PPSA38500` / `PPSA01547`)** — raw mouse aim attaches automatically.
 5. Open `http://<PS5-IP>:8099` in a browser (or press **`F11`**) to customize keybinds and mouse sensitivity.
 6. Press **`F12`** at any time to cleanly unhook GTA VI and stop the payload.
 

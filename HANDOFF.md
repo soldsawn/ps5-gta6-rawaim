@@ -228,6 +228,21 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
 * **Fix Issue #10 (radio / vehicle wheel — `kbm_bridge.c`):**
   * Holding d-pad left (`LEFT`) now pauses Raw Aim like `L1` (weapon wheel), so the mouse moves the right stick and can pick in the radio / vehicle wheel.
 
+### Pre-release `v1.2.5-test` (`79f3cec`, 2026-12-30)
+* **GTA VI `v01.003.001` support (ported from PR #12 by `yota79`, PR closed):**
+  * Added `GameBuild` / `BUILDS[]` version table (`01.002.001` and `01.003.001`), `SIG_1003` verification at `0x01a8ee48` (`dir+0xc1c`), `FC_ORIG_1003` (`mov eax,[rbx+0xc]; test eax,eax; je 0x97592c`), and `cam_hold = 0` (`CAVE_HOLD_CMP + 3 = 0x7f` so the camera cave ignores `enabled == 2` on `01.003.001` while `FC_CAVE` still handles it).
+  * Intentionally excluded `yota79`'s personal `F6 -> F1` remap, fork version bumps (`0.15.3` / `1.2.7`), and `build_wsl.sh` rename.
+  * Safer `inveh` read (`inveh <= 1` check with `0xff` sentinel).
+  * **Note:** `01.003.001` `.bss` `state = 0x0dba3a00` is from PR #12 and unverified against a local `01.003.001` eboot; confirm stability via `v1.2.5-test` feedback.
+* **`PPSA01547` (EU) title check (Issue #14):**
+  * Added `gta6_is_title()` in `kbm_gta6_rawaim.h` matching `PPSA38500` and `PPSA01547` (used in both `kbm_gta6_rawaim.c` and `kbm_bridge.c`); attach/mismatch logs now include `title=` and `ver=`. All writes remain gated by `ORIG_BYTES` + `SIG_1003`.
+  * `ps5-gta6-gyro.elf` is **not** updated yet and remains `PPSA38500 v01.002.001` only.
+* **Issues & Permissions (2026-12-30):**
+  * **#13 (PengVIn catalog):** Written permission granted under `GPL-3.0-or-later` (matches existing SPDX headers and `PS5-KBM-Bridge/LICENSE`; root `LICENSE` file still absent).
+  * **#14 (`GLO123FF`) / #16 (`nicholson-svg`):** Asked to test `v1.2.5-test` and upload `PS5/data/ghostpad/gc_status.log`.
+  * **#7 (wheelchair):** Parked.
+* **Asset:** `ps5-kbm-bridge-rawaim.elf` (`1,485,224 B`, SHA-256 `82a438d3c527dad44a18b59c70a35f538e2373fad9fcf106eac314d5cfcad1e8`).
+
 ### Released in `v1.2.2`
 * **PR #5 (Fixes Issue #3 — `F7` Stick Mode Arrow Keys):**
   * In `F7` Stick Mode (`e->arrows_rs`), arrow keys hold the Right Stick at full tilt (`127` cardinal, `90` diagonal) while pressed, overriding the mouse only while held and skipping their normal D-pad binding for lockpicking/hotwiring minigames; mouse aiming in Stick Mode is unchanged.
@@ -275,7 +290,7 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
    * **Issue #9 — car camera turns back during mouse look (fixed; confirmed in a car on PS5, other vehicles not reported yet):** `camFollowAutoCenter::Update` (`0x1140f30`) decides "the player is looking around" in one of three ways, chosen by the camera metadata: `[meta+0x3d] == 1` reads the pad's right stick controls (always centred with Raw Aim), `[meta+0x3c] != 0` reads the stick speed `[helper+0x8c]`, otherwise the flag `[helper+0x94]` (the only one our `[rbx+0x3c0] = 1.0f` sets). The block weight also depends on speed (`[meta+0x34..0x38]`), so it can be partial. Running the real function on a PC showed the reported behaviour: flag set and flag metadata = camera stays; flag set and pad metadata = camera turns exactly as if nobody looked. Not verified: which of these the game's car metadata uses (not in the eboot). The fix does not depend on it: while `RawAimState.enabled == 2` the hook at `0x1140f8a` leaves through the native no-centring exit with the springs at rest, and centring resumes from standstill after the hold.
    * **Issue #8 — detect lockpicking / hotwiring automatically (works on PS5):** the game sets the enabled bit (`+0x158` bit 1) of `INPUT_LOCKPICK_RIGHT_LR` (`0xbd2044f6`) during a hotwire and of `INPUT_LOCKPICK_SINGLE_STICK_LR` (`0x8ca2e22a`) during a slim jim. Their bound bit (`+0x130`) stays 0, so do not test for it. Both also lock `INPUT_LOOK_LR` and leave `INPUT_LOOK_LEFT_ONLY` on. Confirmed live: Stick Mode switched on and off with both, no false hits in the pause menu or while driving. Do not use the camera lock alone as the signal, other scripts may lock it too. Checked every 150 ms, read-only; gone for ~0.45 s = off. Ignored while a wheel button (`L1` / d-pad left) is held; `F7` still overrides.
    * **Right stick returned to the centre in Stick Mode (works on PS5):** the mouse was always turned into stick *speed*. In a lockpick, a rotate-the-stick minigame, or when the game takes the camera off the right stick outside menus, the mouse now moves a stick *position* that stays where it is left (`KbmEngine.rs_hold`). With `F7` while the camera is still on the stick (pool, pressure washer) it stays speed based.
-   * **PR #12 / issue #11 — `v01.003.001`:** `v1.2.4` and older cannot attach there (`Hook signature mismatch`). The PR's address table is unverified (no `01.003.001` eboot here, especially `.bss` `0x0dba3a00`) and has no gyro or follow-cam hold addresses. For the hold, search for `85 f6 0f 85 ?? ?? ?? ?? 8b 4b 0c 85 c9 0f 84` (the hook is 8 bytes in).
+   * **PR #12 / issue #11 — `v01.003.001` (ported in `v1.2.5-test`, `79f3cec`; awaiting live feedback):** PR #12 is closed; `GameBuild` / `01.003.001` RVAs and follow-cam hold (`0x00975168`) are now in `main`. Still verify `.bss` `0x0dba3a00` on real hardware and `PPSA01547` EU offsets via Issue #14 (`GLO123FF`). Gyro (`ps5-gta6-gyro.elf`) still has no `01.003.001` or `PPSA01547` support.
    * **Issue #7 — wheelchair counts as a vehicle (parked):** `dir+0xc1c` is written at `0x1dcbd48` (change flag `dir+0xc1d`); the vehicle comes from `dir+0x298`, its model index from `[veh+0x9c]`, model info via `0x29d0`. The eboot has no vehicle names (only hashes in game data), so the wheelchair needs a live model-hash read from a player in that mission; then an "on-foot vehicles" list. Workaround: `F7` forces the on-foot layer (`WASD` = left stick).
 1. **Extended Playtest Polish:**
    * Collect feedback from extended gameplay testing (foot/car/bike/air/map/weapon-wheel edge cases, 2.5s vehicle follow-cam hold, `F6` VDA reconnect, gyro vehicle options) and polish if needed.
