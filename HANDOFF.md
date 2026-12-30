@@ -239,7 +239,7 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
   * `ps5-gta6-gyro.elf` is **not** updated yet and remains `PPSA38500 v01.002.001` only.
 * **Issues & Permissions (2026-12-30):**
   * **#13 (PengVIn catalog):** Written permission granted under `GPL-3.0-or-later` (matches existing SPDX headers and `PS5-KBM-Bridge/LICENSE`; root `LICENSE` file still absent).
-  * **#14 (`GLO123FF`) / #16 (`nicholson-svg`):** Asked to test `v1.2.5-test` and upload `PS5/data/ghostpad/gc_status.log`.
+  * **#11 (`yota79`) / #14 (`GLO123FF`) / #15 (`GreenRathalos`) / #16 (`nicholson-svg`):** Asked to test `v1.2.5-test` and upload `PS5/data/ghostpad/gc_status.log` (Issue #11's `2026-12-20` `003.001` log confirmed `Hook signature mismatch at 0x4f97483`).
   * **#7 (wheelchair):** Parked.
 * **Asset:** `ps5-kbm-bridge-rawaim.elf` (`1,485,224 B`, SHA-256 `82a438d3c527dad44a18b59c70a35f538e2373fad9fcf106eac314d5cfcad1e8`).
 
