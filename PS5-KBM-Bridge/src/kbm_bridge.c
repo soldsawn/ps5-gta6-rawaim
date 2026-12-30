@@ -458,7 +458,7 @@ static void *inject_thread(void *unused) {
         const uint64_t period = 1000000000ull / (uint64_t)hz;
         if (paused) {
             pthread_mutex_lock(&g_lock);
-            int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
+            int is_gta6 = gta6_is_title(g_rt.title);
             int ptr_mode = g_engine.pointer_mode;
             int mdpad = g_engine.map.mouse_dpad;
             int calib = g_engine.calib_active;
@@ -508,7 +508,7 @@ static void *inject_thread(void *unused) {
         kbm_pad_merge(&f, &g_pad);               /* Xbox controller on top of keyboard/mouse */
         /* PS leaves the browser: hand the mouse back to the camera */
         if (g_engine.pointer_mode && (f.buttons & KBM_BTN_PS)) set_pointer_locked(0, "PS button");
-        int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
+        int is_gta6 = gta6_is_title(g_rt.title);
         int ptr_mode = g_engine.pointer_mode;
         int stick_mode = g_stick_mode;
         int mdpad = g_engine.map.mouse_dpad;

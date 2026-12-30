@@ -2,7 +2,7 @@
 
 **By [`soldsawn`](https://github.com/soldsawn)** · Built on [`PS5-KBM-Bridge`](https://github.com/coru182/PS5-KBM-Bridge)
 
-Play **Grand Theft Auto VI (`PPSA38500`, `v01.002.001`)** on jailbroken PS5 with:
+Play **Grand Theft Auto VI (`PPSA38500` / `PPSA01547`, `v01.002.001` and `v01.003.001`)** on jailbroken PS5 with:
 1. **`ps5-kbm-bridge-rawaim.elf`** — **True 1:1 raw mouse aim** (no right-stick emulation), full keyboard controls, and automatic on-foot / vehicle / menu switching.
 2. **`ps5-gta6-gyro.elf`** — **Direct 1:1 DualSense Gyro Aim** (injected straight into GTA VI's camera) and **Vehicle Gyro Steering** (`leftStick.x` tilt steering).
 
@@ -32,7 +32,7 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 ## Requirements
 
 * Jailbroken PS5 with `elfldr` (port `9021`) or etaHEN payload loader
-* **Grand Theft Auto VI (`PPSA38500` v01.002.001)**
+* **Grand Theft Auto VI (`PPSA38500` v01.002.001 or v01.003.001; `PPSA01547` EU builds probed with signature checks, untested; `ps5-gta6-gyro.elf` is `PPSA38500` v01.002.001 only)**
 * USB Keyboard + USB Mouse connected to the PS5
 * Physical DualSense turned **OFF** (so GTA VI listens to the virtual DualSense created by the bridge)
 
