@@ -1,28 +1,221 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * GTA VI (PPSA38500 v01.002.001 / v01.003.001) Level 2 Direct 1:1 Raw Mouse Aim.
+ * GTA VI (PPSA38500 / PPSA01547, v01.002.001 / v01.003.001) Level 2 Direct 1:1 Raw Mouse Aim.
  */
 #include "kbm_gta6_rawaim.h"
+#include "kbm_engine.h"
 
 #include <math.h>
-#include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+
+#if !KBM_DIAG_ONLY && !defined(KBM_HOST_TEST)
+#include <pthread.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #include <sys/user.h>
 #include <time.h>
 #include <unistd.h>
 #include <ps5/kernel.h>
+static pthread_mutex_t g_raw_lock = PTHREAD_MUTEX_INITIALIZER;
+#define RAW_LOCK()   pthread_mutex_lock(&g_raw_lock)
+#define RAW_UNLOCK() pthread_mutex_unlock(&g_raw_lock)
+#else
+#define RAW_LOCK()   ((void)0)
+#define RAW_UNLOCK() ((void)0)
+#endif
 
-#if !KBM_DIAG_ONLY
+/* ---- Learned vehicle class -> KBM layer table (pure C, host-testable) ---- */
+#define GTA6_MAX_VEH_CLASSES 32
+
+typedef struct {
+    char     ver[16];
+    uint32_t vt;
+    int      layer;
+} Gta6VehEntry;
+
+static Gta6VehEntry g_veh_classes[GTA6_MAX_VEH_CLASSES];
+static int g_n_veh_classes = 0;
+static int g_veh_dirty = 0;
+
+static int valid_veh_layer(int l) {
+    return l == KBM_LAYER_FOOT || l == KBM_LAYER_VEHICLE ||
+           l == KBM_LAYER_BIKE || l == KBM_LAYER_AIR;
+}
+
+static const char *veh_layer_word(int l) {
+    return l == KBM_LAYER_BIKE ? "bike" :
+           l == KBM_LAYER_AIR  ? "air"  :
+           l == KBM_LAYER_FOOT ? "foot" : "car";
+}
+
+static int parse_veh_layer_word(const char *w) {
+    if (!w) return -1;
+    if (strcmp(w, "foot") == 0) return KBM_LAYER_FOOT;
+    if (strcmp(w, "car")  == 0) return KBM_LAYER_VEHICLE;
+    if (strcmp(w, "bike") == 0) return KBM_LAYER_BIKE;
+    if (strcmp(w, "air")  == 0) return KBM_LAYER_AIR;
+    return -1;
+}
+
+static int veh_lookup_locked(const char *ver, uint32_t vt) {
+    if (!ver || !ver[0] || !vt) return -1;
+    for (int i = 0; i < g_n_veh_classes; ++i) {
+        if (g_veh_classes[i].vt == vt && strcmp(g_veh_classes[i].ver, ver) == 0)
+            return g_veh_classes[i].layer;
+    }
+    return -1;
+}
+
+static void veh_learn_locked(const char *ver, uint32_t vt, int layer) {
+    if (!ver || !ver[0] || !vt || !valid_veh_layer(layer)) return;
+    int idx = -1;
+    for (int i = 0; i < g_n_veh_classes; ++i) {
+        if (g_veh_classes[i].vt == vt && strcmp(g_veh_classes[i].ver, ver) == 0) {
+            idx = i;
+            break;
+        }
+    }
+    /* KBM_LAYER_VEHICLE (car) is the default: remove any override so accidental B presses undo cleanly. */
+    if (layer == KBM_LAYER_VEHICLE) {
+        if (idx >= 0) {
+            if (idx + 1 < g_n_veh_classes)
+                memmove(&g_veh_classes[idx], &g_veh_classes[idx + 1],
+                        (size_t)(g_n_veh_classes - idx - 1) * sizeof(g_veh_classes[0]));
+            --g_n_veh_classes;
+            g_veh_dirty = 1;
+        }
+        return;
+    }
+    if (idx < 0) {
+        if (g_n_veh_classes == GTA6_MAX_VEH_CLASSES) idx = GTA6_MAX_VEH_CLASSES - 1;
+        else idx = g_n_veh_classes++;
+        memset(&g_veh_classes[idx], 0, sizeof(g_veh_classes[idx]));
+        snprintf(g_veh_classes[idx].ver, sizeof(g_veh_classes[idx].ver), "%s", ver);
+        g_veh_classes[idx].vt = vt;
+        g_veh_classes[idx].layer = -1;
+    }
+    if (g_veh_classes[idx].layer != layer) {
+        g_veh_classes[idx].layer = layer;
+        g_veh_dirty = 1;
+    }
+}
+
+void gta6_rawaim_learn_for(const char *ver, uint32_t vclass, int layer) {
+    RAW_LOCK();
+    veh_learn_locked(ver, vclass, layer);
+    RAW_UNLOCK();
+}
+
+int gta6_rawaim_lookup_for(const char *ver, uint32_t vclass) {
+    RAW_LOCK();
+    int l = veh_lookup_locked(ver, vclass);
+    RAW_UNLOCK();
+    return l;
+}
+
+void gta6_rawaim_load_learned(const char *path) {
+    if (!path || !path[0]) return;
+    FILE *f = fopen(path, "r");
+    RAW_LOCK();
+    g_n_veh_classes = 0;
+    g_veh_dirty = 0;
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof(line), f) && g_n_veh_classes < GTA6_MAX_VEH_CLASSES) {
+            char t1[32] = {0}, t2[32] = {0}, t3[32] = {0};
+            char ver[16] = {0};
+            const char *vt_s = NULL, *w = NULL;
+            if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+            int nt = sscanf(line, "%31s %31s %31s", t1, t2, t3);
+            if (nt == 3) {
+                snprintf(ver, sizeof(ver), "%s", t1);
+                vt_s = t2;
+                w = t3;
+            } else if (nt == 2) {
+                snprintf(ver, sizeof(ver), "01.002.001");
+                vt_s = t1;
+                w = t2;
+            } else {
+                continue;
+            }
+            char *end = NULL;
+            unsigned long vtl = strtoul(vt_s, &end, 16);
+            if (!end || *end != '\0' || vtl == 0 || vtl > 0xfffffffful) continue;
+            uint32_t vt = (uint32_t)vtl;
+            int l = parse_veh_layer_word(w);
+            if (!valid_veh_layer(l) || l == KBM_LAYER_VEHICLE) continue;
+            int dup = 0;
+            for (int i = 0; i < g_n_veh_classes; ++i) {
+                if (g_veh_classes[i].vt == vt && strcmp(g_veh_classes[i].ver, ver) == 0) {
+                    g_veh_classes[i].layer = l;
+                    dup = 1;
+                    break;
+                }
+            }
+            if (!dup) {
+                snprintf(g_veh_classes[g_n_veh_classes].ver,
+                         sizeof(g_veh_classes[g_n_veh_classes].ver), "%s", ver);
+                g_veh_classes[g_n_veh_classes].vt = vt;
+                g_veh_classes[g_n_veh_classes].layer = l;
+                ++g_n_veh_classes;
+            }
+        }
+        fclose(f);
+    }
+    RAW_UNLOCK();
+}
+
+void gta6_rawaim_save_learned_if_dirty(const char *path) {
+    if (!path || !path[0]) return;
+    Gta6VehEntry snap[GTA6_MAX_VEH_CLASSES];
+    int n = 0;
+    RAW_LOCK();
+    if (!g_veh_dirty) {
+        RAW_UNLOCK();
+        return;
+    }
+    n = g_n_veh_classes;
+    if (n > 0) memcpy(snap, g_veh_classes, (size_t)n * sizeof(snap[0]));
+    RAW_UNLOCK();
+
+    const char *slash = strrchr(path, '/');
+    if (slash && slash > path) {
+        char dir[256];
+        size_t dlen = (size_t)(slash - path);
+        if (dlen < sizeof(dir)) {
+            memcpy(dir, path, dlen);
+            dir[dlen] = '\0';
+            (void)mkdir(dir, 0755);
+        }
+    }
+    char tmp[320];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fprintf(f, "# GTA VI vehicle classes (<build> <vtable RVA> <mode>).\n"
+               "# Learned when you press B (or change mode in Web UI) inside a vehicle.\n"
+               "# Delete this file to forget them.\n");
+    for (int i = 0; i < n; ++i)
+        fprintf(f, "%s %08x %s\n", snap[i].ver, snap[i].vt, veh_layer_word(snap[i].layer));
+    if (fclose(f) == 0 && rename(tmp, path) == 0) {
+        RAW_LOCK();
+        if (g_n_veh_classes == n &&
+            (n == 0 || memcmp(g_veh_classes, snap, (size_t)n * sizeof(snap[0])) == 0))
+            g_veh_dirty = 0;
+        RAW_UNLOCK();
+    }
+}
+
+#if !KBM_DIAG_ONLY && !defined(KBM_HOST_TEST)
 
 extern void ghostpad_status_log(const char *fmt, ...);
 #define RLOG(...) ghostpad_status_log("[GTA6-RAWAIM] " __VA_ARGS__)
 
 int sceKernelGetAppInfo(pid_t pid, void *info);
 
-#define GTA6_TITLE_ID     "PPSA38500"
 #define GTA6_CAVE_GUARD   16u           /* zero bytes kept free on each side of a new cave */
 #define GTA6_PAD_MAX      0x3000u
 
@@ -33,6 +226,8 @@ typedef struct {
     uint64_t pad_start, pad_end;   /* .text page padding after the code */
     uint64_t cam_dir;              /* g_camGameplayDirector */
     uint64_t dir_inveh;            /* offset of the in-vehicle flag in the director */
+    uint64_t dir_vehicle;          /* offset of CVehicle* in the director (0 = disabled) */
+    uint64_t relro_lo, relro_hi;   /* .data.rel.ro RVA range for vtable validation */
     uint64_t sig;                  /* code that writes that flag; 0 = no check */
     uint64_t controls;             /* control table: u32 count, then pointer */
     /* follow-cam auto-centre hook */
@@ -61,11 +256,11 @@ static const uint8_t FC_ORIG_1003[11] = {   /* mov eax,[rbx+0xc]; test eax,eax; 
 
 static const GameBuild BUILDS[] = {
     { "01.002.001", 0x04b97483ull, 0x08f6b400ull, 0x08f6a000ull, 0x0e799610ull, 0x0e7c2100ull,
-      0x08f692e0ull, 0x08f6c000ull, 0x0adb8a30ull, 0x0c1cull, 0,
+      0x08f692e0ull, 0x08f6c000ull, 0x0adb8a30ull, 0x0c1cull, 0x0298ull, 0x09ecc000ull, 0x0a3f0000ull, 0,
       0x0d7b30ecull, 0x01140f8aull, 0x01140f95ull, 0x01141752ull, 0x08f6b640ull, 0x0e768850ull,
       FC_ORIG_1002, 1 },
     { "01.003.001", 0x04a5d113ull, 0x08eca000ull, 0x08ecb700ull, 0x0e6b5d30ull, 0x0dba3a00ull,
-      0x08ec9300ull, 0x08ecc000ull, 0x0ad0fd40ull, 0x0c1cull, 0x01a8ee48ull,
+      0x08ec9300ull, 0x08ecc000ull, 0x0ad0fd40ull, 0x0c1cull, 0ull, 0ull, 0ull, 0x01a8ee48ull,
       0x0d6cef2cull, 0x00975168ull, 0x00975173ull, 0x0097592cull, 0x08ecb900ull, 0x0e684f60ull,
       FC_ORIG_1003, 0 },
 };
@@ -152,18 +347,20 @@ static const uint8_t FC_CAVE_BYTES[163] = {
 #define GTA6_CAVE_MAX sizeof(CAVE_BYTES) /* the larger of the two caves */
 _Static_assert(sizeof(FC_CAVE_BYTES) <= GTA6_CAVE_MAX, "cave buffer too small");
 
-static pthread_mutex_t g_raw_lock = PTHREAD_MUTEX_INITIALIZER;
 static pid_t    g_pid = -1;
 static uint64_t g_base = 0;
 static uint64_t g_dmap = 0;
 static uint64_t g_cr3  = 0;
+static uint64_t g_state_pa = (uint64_t)-1;
 static int      g_attached = 0;
+static int      g_shutting_down = 0;
 static int      g_fc_hooked = 0;   /* follow-cam auto-centre hook in place */
 static int      g_hook_live = 0;
 static int      g_active = 0;
 static uint32_t g_enabled_val = 0;
 static int      g_in_vehicle = 0;
 static int      g_in_menu = 0;
+static uint32_t g_vclass = 0;
 /* Controls that tell what the right stick is used for (names are joaat hashes). */
 enum { CTL_LOCKPICK, CTL_LOCKPICK_SINGLE, CTL_ROTATE, CTL_LOOK, CTL_LOOK_ONLY, CTL_MOVE, CTL_COUNT };
 static const uint32_t CTL_HASH[CTL_COUNT] = {
@@ -216,7 +413,7 @@ static int title_of(pid_t pid, char out[16]) {
     return -1;
 }
 
-static pid_t find_gta(void) {
+static pid_t find_gta(char out_tid[16]) {
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0 };
     size_t sz = 0;
     if (sysctl(mib, 4, NULL, &sz, NULL, 0) || !sz) return -1;
@@ -233,7 +430,8 @@ static pid_t find_gta(void) {
         if (ki->ki_structsize <= 0) break;
         p += ki->ki_structsize;
         if (ki->ki_pid <= 0 || strncmp(ki->ki_comm, "eboot.bin", 9)) continue;
-        if (!title_of(ki->ki_pid, tid) && !strcmp(tid, GTA6_TITLE_ID)) {
+        if (!title_of(ki->ki_pid, tid) && gta6_is_title(tid)) {
+            if (out_tid) { memcpy(out_tid, tid, 16); }
             found = ki->ki_pid;
             break;
         }
@@ -249,15 +447,22 @@ static uint64_t eboot_base(pid_t pid) {
     return b > 0 ? (uint64_t)b : 0;
 }
 
-static uint64_t proc_cr3(pid_t pid) {
+static uint64_t proc_cr3(pid_t pid, uint64_t *dmap_out) {
     intptr_t proc = kernel_get_proc(pid);
     if (!proc || !KERNEL_OFFSET_VMSPACE_VM_PMAP) return 0;
     uint64_t vms = (uint64_t)kernel_getlong(proc + KERNEL_OFFSET_PROC_P_VMSPACE);
     uint64_t d[2];
     if (!vms || kernel_copyout((intptr_t)(vms + KERNEL_OFFSET_VMSPACE_VM_PMAP + 32), d, sizeof(d)))
         return 0;
-    g_dmap = d[0] - d[1];
+    if (!d[1] || (d[1] & 0xfffull) != 0 || d[0] <= d[1]) return 0;
+    if (dmap_out) *dmap_out = d[0] - d[1];
     return d[1];
+}
+
+/* Same process, same address space: guards writes against a game that closed
+ * (whose page tables may have been freed or reused). */
+static int alive_locked(void) {
+    return g_attached && g_pid > 0 && g_cr3 != 0 && proc_cr3(g_pid, NULL) == g_cr3;
 }
 
 static uint64_t v2p(uint64_t va, uint64_t *lim) {
@@ -291,6 +496,23 @@ static int phys_rw(uint64_t va, void *buf, size_t len, int wr) {
         len -= c;
     }
     return 0;
+}
+
+static int refresh_state_pa_locked(void) {
+    uint64_t lim = 0, pa = v2p(g_base + g_b->state, &lim);
+    if (pa == (uint64_t)-1 || lim <= pa || (lim - pa) < sizeof(RawAimState)) {
+        g_state_pa = (uint64_t)-1;
+        return -1;
+    }
+    g_state_pa = pa;
+    return 0;
+}
+
+/* RawAimState lies inside one verified page: one kernel copy per access on the hot path. */
+static int state_rw(size_t off, void *buf, size_t len, int wr) {
+    if (g_state_pa == (uint64_t)-1 || off + len > sizeof(RawAimState)) return -1;
+    intptr_t a = (intptr_t)(g_dmap + g_state_pa + off);
+    return wr ? kernel_copyin(buf, a, len) : kernel_copyout(a, buf, len);
 }
 
 static void put_rel32(uint8_t *code, uint64_t code_rva, size_t disp_off, uint64_t target_rva) {
@@ -362,24 +584,27 @@ static void detach_locked(void) {
     g_enabled_val = 0;
     g_in_vehicle = 0;
     g_in_menu = 0;
+    g_vclass = 0;
     g_ctl_ok = 0;
     g_lockpick = 0;
     g_last_mouse_ns = 0;
     g_pid = -1;
     g_base = 0;
     g_cr3 = 0;
+    g_dmap = 0;
+    g_state_pa = (uint64_t)-1;
 }
 
 static void set_enabled_locked(uint32_t en) {
     if (!g_attached) return;
-    if (phys_rw(g_base + g_b->state + 0x04, &en, sizeof(en), 1) != 0)
+    if (state_rw(0x04, &en, sizeof(en), 1) != 0)
         detach_locked();
 }
 
 static void bump_reset_locked(void) {
     if (!g_attached) return;
     g_reset_seq++;
-    if (phys_rw(g_base + g_b->state + 0x1c, &g_reset_seq, sizeof(g_reset_seq), 1) != 0)
+    if (state_rw(0x1c, &g_reset_seq, sizeof(g_reset_seq), 1) != 0)
         detach_locked();
 }
 
@@ -447,24 +672,27 @@ static void hook_follow_cam_locked(const uint8_t *pad) {
 }
 
 static void try_attach_locked(uint64_t now_ns) {
-    pid_t pid = find_gta();
+    char tid[16] = { 0 };
+    pid_t pid = find_gta(tid);
     if (pid <= 0) return;
 
     uint64_t base = eboot_base(pid);
     if (!base) return;
 
-    uint64_t cr3 = proc_cr3(pid);
+    uint64_t dmap = 0, cr3 = proc_cr3(pid, &dmap);
     if (!cr3) return;
 
     g_pid = pid;
     g_base = base;
     g_cr3 = cr3;
+    g_dmap = dmap;
 
     if (!select_build_locked()) {
         static pid_t told = -1;
         if (told != pid) {
             told = pid;
-            RLOG("Unsupported GTA6 version (not 01.002.001 nor 01.003.001), or another mod hooks the camera\n");
+            RLOG("Unsupported GTA6 build (title=%s, not 01.002.001 nor 01.003.001), or another mod hooks the camera\n",
+                 tid[0] ? tid : "?");
         }
         detach_locked();
         return;
@@ -533,8 +761,15 @@ static void try_attach_locked(uint64_t now_ns) {
     g_acc_yaw = 0.0;
     g_acc_pitch = 0.0;
 
+    if (refresh_state_pa_locked() != 0) {
+        RLOG("State page invalid at 0x%llx, aborting attach\n",
+             (unsigned long long)(base + g_b->state));
+        detach_locked();
+        return;
+    }
+
     if (phys_rw(base + cave_rva, cave, sizeof(cave), 1) != 0 ||
-        phys_rw(base + g_b->state, &st, sizeof(st), 1) != 0) {
+        state_rw(0, &st, sizeof(st), 1) != 0) {
         RLOG("Failed writing cave/state\n");
         detach_locked();
         return;
@@ -555,9 +790,9 @@ static void try_attach_locked(uint64_t now_ns) {
     g_last_hit_poll_ns = now_ns;
     g_last_hit_change_ns = 0;
     g_last_mouse_ns = 0;
-    RLOG("Attached pid=%d base=0x%llx cr3=0x%llx cave=0x%llx (reattach=%d)\n",
-         (int)pid, (unsigned long long)base, (unsigned long long)cr3,
-         (unsigned long long)cave_rva, already_patched);
+    RLOG("Attached title=%s ver=%s pid=%d base=0x%llx cr3=0x%llx cave=0x%llx (reattach=%d)\n",
+         tid[0] ? tid : "?", g_b->version, (int)pid, (unsigned long long)base,
+         (unsigned long long)cr3, (unsigned long long)cave_rva, already_patched);
 
     memcpy(pad + (cave_rva - g_b->pad_start), cave, sizeof(cave));   /* taken now */
     hook_follow_cam_locked(pad);
@@ -624,24 +859,34 @@ static void poll_controls_locked(uint64_t now_ns) {
     else if (g_lockpick && ++g_ctl_off_polls >= 3) g_lockpick = 0;   /* ~0.45 s: ignore short gaps */
 }
 
-#endif /* !KBM_DIAG_ONLY */
+#endif /* !KBM_DIAG_ONLY && !KBM_HOST_TEST */
 
 void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title) {
-#if KBM_DIAG_ONLY
+#if KBM_DIAG_ONLY || defined(KBM_HOST_TEST)
     (void)now_ns;
     (void)is_gta6_title;
     return;
 #else
     pthread_mutex_lock(&g_raw_lock);
+    if (g_shutting_down) {
+        pthread_mutex_unlock(&g_raw_lock);
+        return;
+    }
     if (!is_gta6_title) {
-        if (g_attached && (g_active || g_enabled_val != 0)) {
-            g_active = 0;
-            g_enabled_val = 0;
-            set_enabled_locked(0);
+        if (g_attached) {
+            if (!alive_locked()) {
+                RLOG("GTA6 closed while unfocused, detaching\n");
+                detach_locked();
+            } else if (g_active || g_enabled_val != 0) {
+                g_active = 0;
+                g_enabled_val = 0;
+                set_enabled_locked(0);
+            }
         }
         g_hook_live = 0;
         g_in_vehicle = 0;
         g_in_menu = 0;
+        g_vclass = 0;
         g_lockpick = 0;
         pthread_mutex_unlock(&g_raw_lock);
         return;
@@ -658,9 +903,15 @@ void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title) {
 
     if (now_ns - g_last_hit_poll_ns >= 150000000ull) {
         g_last_hit_poll_ns = now_ns;
-        uint32_t hits = 0;
-        if (phys_rw(g_base + g_b->state + 0x18, &hits, sizeof(hits), 0) != 0) {
+        if (!alive_locked() || refresh_state_pa_locked() != 0) {
             RLOG("Lost GTA6 process, detaching\n");
+            detach_locked();
+            pthread_mutex_unlock(&g_raw_lock);
+            return;
+        }
+        uint32_t hits = 0;
+        if (state_rw(0x18, &hits, sizeof(hits), 0) != 0) {
+            RLOG("Lost GTA6 state page, detaching\n");
             detach_locked();
             pthread_mutex_unlock(&g_raw_lock);
             return;
@@ -677,8 +928,29 @@ void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title) {
         uint8_t inveh = 0xff;   /* 0xff = could not read */
         if (phys_rw(g_base + g_b->cam_dir, &dir, sizeof(dir), 0) == 0 &&
             dir >= 0x400000ull && (dir & 7) == 0 &&
-            phys_rw(dir + g_b->dir_inveh, &inveh, sizeof(inveh), 0) == 0 && inveh <= 1)
+            phys_rw(dir + g_b->dir_inveh, &inveh, sizeof(inveh), 0) == 0 && inveh <= 1) {
             g_in_vehicle = inveh;
+            uint32_t cls = 0;
+            if (inveh && g_b->dir_vehicle && g_b->relro_lo < g_b->relro_hi) {
+                uint64_t veh = 0, vt = 0;
+                if (phys_rw(dir + g_b->dir_vehicle, &veh, sizeof(veh), 0) == 0 &&
+                    veh >= 0x400000ull && (veh & 7) == 0 &&
+                    phys_rw(veh, &vt, sizeof(vt), 0) == 0 &&
+                    vt >= g_base + g_b->relro_lo && vt < g_base + g_b->relro_hi) {
+                    cls = (uint32_t)(vt - g_base);
+                }
+            }
+            if (cls != g_vclass) {
+                g_vclass = cls;
+                if (cls) {
+                    int l = veh_lookup_locked(g_b->version, cls);
+                    RLOG("Vehicle class %08x%s%s\n", cls,
+                         l >= 0 ? " (learned: " : "", l >= 0 ? veh_layer_word(l) : "");
+                }
+            }
+        } else {
+            g_vclass = 0;
+        }
         poll_controls_locked(now_ns);
     }
     pthread_mutex_unlock(&g_raw_lock);
@@ -688,13 +960,13 @@ void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title) {
 int gta6_rawaim_update_active(int is_gta6_title, int pointer_mode,
                               int mouse_dpad, int calib_active,
                               int l1_held, int stick_mode) {
-#if KBM_DIAG_ONLY
+#if KBM_DIAG_ONLY || defined(KBM_HOST_TEST)
     (void)is_gta6_title; (void)pointer_mode; (void)mouse_dpad;
     (void)calib_active; (void)l1_held; (void)stick_mode;
     return 0;
 #else
     pthread_mutex_lock(&g_raw_lock);
-    int want = g_attached && g_hook_live && is_gta6_title &&
+    int want = g_attached && !g_shutting_down && g_hook_live && is_gta6_title &&
                !pointer_mode && !mouse_dpad && !calib_active && !l1_held && !stick_mode;
     uint32_t want_en = 0u;
     if (want) {
@@ -719,7 +991,7 @@ int gta6_rawaim_update_active(int is_gta6_title, int pointer_mode,
 }
 
 int gta6_rawaim_status(void) {
-#if KBM_DIAG_ONLY
+#if KBM_DIAG_ONLY || defined(KBM_HOST_TEST)
     return 0;
 #else
     pthread_mutex_lock(&g_raw_lock);
@@ -730,7 +1002,7 @@ int gta6_rawaim_status(void) {
 }
 
 int gta6_rawaim_auto_state(int *in_vehicle, int *in_menu) {
-#if KBM_DIAG_ONLY
+#if KBM_DIAG_ONLY || defined(KBM_HOST_TEST)
     if (in_vehicle) *in_vehicle = 0;
     if (in_menu) *in_menu = 0;
     return 0;
@@ -744,9 +1016,45 @@ int gta6_rawaim_auto_state(int *in_vehicle, int *in_menu) {
 #endif
 }
 
+int gta6_rawaim_vehicle_info(uint32_t *vclass, int *learned_layer) {
+    if (vclass) *vclass = 0;
+    if (learned_layer) *learned_layer = -1;
+#if KBM_DIAG_ONLY || defined(KBM_HOST_TEST)
+    return 0;
+#else
+    pthread_mutex_lock(&g_raw_lock);
+    int ok = g_attached && g_in_vehicle && g_vclass != 0;
+    if (ok) {
+        if (vclass) *vclass = g_vclass;
+        if (learned_layer) *learned_layer = veh_lookup_locked(g_b->version, g_vclass);
+    }
+    pthread_mutex_unlock(&g_raw_lock);
+    return ok;
+#endif
+}
+
+void gta6_rawaim_learn_layer(int layer) {
+#if KBM_DIAG_ONLY || defined(KBM_HOST_TEST)
+    (void)layer;
+    return;
+#else
+    pthread_mutex_lock(&g_raw_lock);
+    if (g_attached && g_in_vehicle && g_vclass != 0) {
+        int prev = veh_lookup_locked(g_b->version, g_vclass);
+        veh_learn_locked(g_b->version, g_vclass, layer);
+        int now = veh_lookup_locked(g_b->version, g_vclass);
+        if (now != prev) {
+            RLOG("Learned vehicle %08x (%s) -> %s\n", g_vclass, g_b->version,
+                 now >= 0 ? veh_layer_word(now) : "car (default)");
+        }
+    }
+    pthread_mutex_unlock(&g_raw_lock);
+#endif
+}
+
 int gta6_rawaim_minigame(int *lockpick, int *hold) {
     *lockpick = *hold = 0;
-#if KBM_DIAG_ONLY
+#if KBM_DIAG_ONLY || defined(KBM_HOST_TEST)
     return 0;
 #else
     pthread_mutex_lock(&g_raw_lock);
@@ -763,13 +1071,13 @@ int gta6_rawaim_minigame(int *lockpick, int *hold) {
 
 void gta6_rawaim_feed(int dx, int dy, int sens, int yratio,
                       int ads_pct, int invert_y, int l2_held) {
-#if KBM_DIAG_ONLY
+#if KBM_DIAG_ONLY || defined(KBM_HOST_TEST)
     (void)dx; (void)dy; (void)sens; (void)yratio;
     (void)ads_pct; (void)invert_y; (void)l2_held;
     return;
 #else
     pthread_mutex_lock(&g_raw_lock);
-    if (!g_attached || !g_active) {
+    if (!g_attached || !g_active || g_shutting_down) {
         pthread_mutex_unlock(&g_raw_lock);
         return;
     }
@@ -780,8 +1088,8 @@ void gta6_rawaim_feed(int dx, int dy, int sens, int yratio,
             g_acc_yaw = 0.0;
             g_acc_pitch = 0.0;
             bump_reset_locked();
-            if (g_attached)
-                phys_rw(g_base + g_b->state + 0x08, zero, sizeof(zero), 1);
+            if (g_attached && state_rw(0x08, zero, sizeof(zero), 1) != 0)
+                detach_locked();
         }
         pthread_mutex_unlock(&g_raw_lock);
         return;
@@ -802,24 +1110,34 @@ void gta6_rawaim_feed(int dx, int dy, int sens, int yratio,
     g_acc_pitch += (double)(invert_y ? dy : -dy) * rad_y;
 
     float pair[2] = { (float)g_acc_yaw, (float)g_acc_pitch };
-    if (phys_rw(g_base + g_b->state + 0x08, pair, sizeof(pair), 1) != 0)
+    if (state_rw(0x08, pair, sizeof(pair), 1) != 0)
         detach_locked();
     pthread_mutex_unlock(&g_raw_lock);
 #endif
 }
 
 void gta6_rawaim_shutdown(void) {
-#if !KBM_DIAG_ONLY
+#if !KBM_DIAG_ONLY && !defined(KBM_HOST_TEST)
     pthread_mutex_lock(&g_raw_lock);
+    g_shutting_down = 1;
     if (g_attached) {
-        uint32_t en = 0;
-        phys_rw(g_base + g_b->state + 0x04, &en, sizeof(en), 1);
-        usleep(25000);
-        phys_rw(g_base + g_b->hook, (void *)ORIG_BYTES, sizeof(ORIG_BYTES), 1);
-        if (g_fc_hooked)
-            phys_rw(g_base + g_b->fc_hook, (void *)g_b->fc_orig, 11, 1);
-        RLOG("Hook restored cleanly on shutdown\n");
-        detach_locked();
+        if (!alive_locked()) {
+            RLOG("Shutdown: GTA6 already closed, skipping hook restore\n");
+            detach_locked();
+        } else {
+            uint32_t en = 0;
+            state_rw(0x04, &en, sizeof(en), 1);
+            usleep(25000);
+            if (alive_locked()) {
+                phys_rw(g_base + g_b->hook, (void *)ORIG_BYTES, sizeof(ORIG_BYTES), 1);
+                if (g_fc_hooked)
+                    phys_rw(g_base + g_b->fc_hook, (void *)g_b->fc_orig, 11, 1);
+                RLOG("Hook restored cleanly on shutdown\n");
+            } else {
+                RLOG("Shutdown: GTA6 exited during settle, skipping hook restore\n");
+            }
+            detach_locked();
+        }
     }
     pthread_mutex_unlock(&g_raw_lock);
 #endif

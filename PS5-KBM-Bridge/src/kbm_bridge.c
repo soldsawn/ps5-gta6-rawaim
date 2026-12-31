@@ -21,6 +21,7 @@
 #include "kbm_keys.h"
 #include "kbm_usbfs.h"
 #include "hid_boot.h"
+#include "kbm_hidfix.h"
 #include "kbm_pad.h"
 #include "kbm_gta6_rawaim.h"
 #include "controller_xbox.h"   /* Ghostcontrol: GIP handshake + Xbox One input parsing */
@@ -50,7 +51,7 @@
 #define KBM_DIAG_ONLY 0
 #endif
 #define KBM_VERSION "0.15.3"
-#define KBM_RELEASE "1.2.7"     /* release of the compiled ELF, bump on every change */
+#define KBM_RELEASE "1.2.8"     /* release of the compiled ELF, bump on every change */
 
 extern void ghostpad_status_log(const char *fmt, ...);
 #define KLOG(...) ghostpad_status_log("[KBM] " __VA_ARGS__)
@@ -126,6 +127,7 @@ static void focus_probe(int big_app) {
 #define KBM_POLL_MS 2
 #define KBM_CFG_DIR  "/data/ps5-kbm"
 #define KBM_CFG_PATH "/data/ps5-kbm/config.ini"
+#define KBM_GTA6_VEH_PATH "/data/ps5-kbm/gta6_vehicles.txt"
 #define KBM_PROFILES_DIR "/data/ps5-kbm/profiles"
 #define KBM_CAPTURE_TIMEOUT_S 10
 /* etaHEN starts <dir>/<name>.elf at load when <name>.elf.auto_start exists. */
@@ -352,6 +354,8 @@ static void api_set_layer(void *u, int layer) {   /* lock held */
     (void)u;
     kbm_set_layer(&g_engine, layer);
     g_rt.layer = g_engine.layer;
+    if (g_engine.auto_layer && g_engine.in_vehicle)
+        gta6_rawaim_learn_layer(g_engine.layer);
     KLOG("MODE -> %s (web UI)\n", layer_name(g_engine.layer));
 }
 static void api_stop(void *u) { (void)u; g_stop_requested = 1; KLOG("stop requested from web UI\n"); }
@@ -459,7 +463,7 @@ static void *inject_thread(void *unused) {
         const uint64_t period = 1000000000ull / (uint64_t)hz;
         if (paused) {
             pthread_mutex_lock(&g_lock);
-            int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
+            int is_gta6 = gta6_is_title(g_rt.title);
             int ptr_mode = g_engine.pointer_mode;
             int mdpad = g_engine.map.mouse_dpad;
             int calib = g_engine.calib_active;
@@ -509,7 +513,7 @@ static void *inject_thread(void *unused) {
         kbm_pad_merge(&f, &g_pad);               /* Xbox controller on top of keyboard/mouse */
         /* PS leaves the browser: hand the mouse back to the camera */
         if (g_engine.pointer_mode && (f.buttons & KBM_BTN_PS)) set_pointer_locked(0, "PS button");
-        int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
+        int is_gta6 = gta6_is_title(g_rt.title);
         int ptr_mode = g_engine.pointer_mode;
         int stick_mode = g_stick_mode;
         int mdpad = g_engine.map.mouse_dpad;
@@ -528,11 +532,15 @@ static void *inject_thread(void *unused) {
         int raw_st = gta6_rawaim_status();
         int in_veh = 0, in_menu = 0;
         int auto_ok = gta6_rawaim_auto_state(&in_veh, &in_menu);
+        uint32_t vclass = 0;
+        int learned = -1;
+        gta6_rawaim_vehicle_info(&vclass, &learned);
         int lockpick, rs_hold;
         gta6_rawaim_minigame(&lockpick, &rs_hold);
         static int prev_lockpick = 0;
         if (f.buttons & (KBM_BTN_L1 | KBM_BTN_LEFT)) lockpick = prev_lockpick;   /* a wheel is open */
-        static int prev_in_veh = -1, prev_force_foot = -1, saved_veh_layer = KBM_LAYER_VEHICLE;
+        static int prev_in_veh = -1, prev_force_foot = -1, saved_veh_layer = -1;
+        static uint32_t prev_vclass = 0;
         pthread_mutex_lock(&g_lock);
         g_rt.gta6_rawaim = raw_st;
         /* Lockpick started / ended: same as F7. Only on the change, so F7 still overrides it. */
@@ -549,30 +557,58 @@ static void *inject_thread(void *unused) {
         int use_auto = is_gta6 && auto_ok && !g_overlay && g_engine.map.has_layers;
         g_engine.auto_layer = use_auto;
         if (use_auto) {
-            int force_foot = in_menu || stick_mode;
+            int force_foot = in_menu || g_stick_mode;
+            g_engine.in_vehicle = in_veh && !force_foot;
             if (force_foot) {
-                if (prev_force_foot != 1 && g_engine.layer != KBM_LAYER_FOOT)
+                if (prev_force_foot != 1 && prev_in_veh == 1)
                     saved_veh_layer = g_engine.layer;
                 if (g_engine.layer != KBM_LAYER_FOOT) {
                     kbm_set_layer(&g_engine, KBM_LAYER_FOOT);
                     g_rt.layer = g_engine.layer;
-                    KLOG("AUTO-LAYER -> %s\n", stick_mode ? "stick/minigame (WASD)" : "menu/map (WASD)");
+                    KLOG("AUTO-LAYER -> %s\n", g_stick_mode ? "stick/minigame (WASD)" : "menu/map (WASD)");
                 }
             } else {
                 if (in_veh) {
-                    if (prev_in_veh != 1 || prev_force_foot == 1) {
-                        int tgt = (prev_force_foot == 1 && saved_veh_layer != KBM_LAYER_FOOT)
-                                  ? saved_veh_layer : KBM_LAYER_VEHICLE;
+                    if (prev_in_veh != 1) {
+                        int tgt = (learned >= 0) ? learned : KBM_LAYER_VEHICLE;
+                        if (g_engine.layer != tgt) {
+                            kbm_set_layer(&g_engine, tgt);
+                            g_rt.layer = g_engine.layer;
+                            KLOG("AUTO-LAYER -> %s%s\n", layer_name(g_engine.layer),
+                                 learned >= 0 ? " (learned)" : "");
+                        }
+                        saved_veh_layer = g_engine.layer;
+                        prev_vclass = vclass;
+                    } else if (prev_force_foot == 1) {
+                        int tgt;
+                        if (vclass != 0 && vclass != prev_vclass) {
+                            tgt = (learned >= 0) ? learned : KBM_LAYER_VEHICLE;
+                            prev_vclass = vclass;
+                        } else if (saved_veh_layer >= 0) {
+                            tgt = saved_veh_layer;
+                        } else {
+                            tgt = (learned >= 0) ? learned : KBM_LAYER_VEHICLE;
+                        }
                         if (g_engine.layer != tgt) {
                             kbm_set_layer(&g_engine, tgt);
                             g_rt.layer = g_engine.layer;
                             KLOG("AUTO-LAYER -> %s\n", layer_name(g_engine.layer));
                         }
-                    } else if (g_engine.layer != KBM_LAYER_FOOT) {
+                        saved_veh_layer = g_engine.layer;
+                    } else {
+                        if (vclass != 0 && vclass != prev_vclass) {
+                            prev_vclass = vclass;
+                            if (learned >= 0 && g_engine.layer != learned) {
+                                kbm_set_layer(&g_engine, learned);
+                                g_rt.layer = g_engine.layer;
+                                KLOG("AUTO-LAYER -> %s (learned)\n", layer_name(g_engine.layer));
+                            }
+                        }
                         saved_veh_layer = g_engine.layer;
                     }
                 } else {
-                    saved_veh_layer = KBM_LAYER_VEHICLE;
+                    saved_veh_layer = -1;
+                    prev_vclass = 0;
                     if (g_engine.layer != KBM_LAYER_FOOT) {
                         kbm_set_layer(&g_engine, KBM_LAYER_FOOT);
                         g_rt.layer = g_engine.layer;
@@ -583,8 +619,11 @@ static void *inject_thread(void *unused) {
             prev_in_veh = in_veh;
             prev_force_foot = force_foot;
         } else {
+            g_engine.in_vehicle = 0;
             prev_in_veh = -1;
             prev_force_foot = -1;
+            saved_veh_layer = -1;
+            prev_vclass = 0;
         }
         pthread_mutex_unlock(&g_lock);
         g_raw_sens = r_sens; g_raw_yratio = r_yratio;
@@ -744,13 +783,33 @@ static int reclaim_ifaces(int fd, const HidBootLayout *l, const char *path) {
 /* ---------------------------------------------------------------- report sink */
 typedef struct {
     int owner;               /* worker index */
+    int has_mouse;           /* this USB device also has a mouse interface */
+    KbmMouseFmt mfmt;        /* boot vs 16-bit HID mouse report converter */
     unsigned mouse_logged, kb_logged;
     int f1_was, f7_was, f8_was, f9_was, f10_was, f11_was, f12_was;
 } KbmSinkCtx;
 
 static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uint64_t t_ns) {
     KbmSinkCtx *c = (KbmSinkCtx *)user;
-    int ok, active = 0, captured = -1;
+    if (kind == KBM_KIND_KEYBOARD && kbm_keyboard_ignore(len, c->has_mouse))
+        return 0;
+    const uint8_t *raw_buf = buf;
+    uint32_t raw_len = len;
+    uint8_t fixed[4];
+    int mouse_converted = 0;
+    if (kind != KBM_KIND_KEYBOARD) {
+        int switched = 0;
+        if (kbm_mouse_fix(&c->mfmt, buf, len, fixed, &switched)) {
+            buf = fixed;
+            len = 4;
+            mouse_converted = 1;
+        }
+        if (switched == KBM_MFMT_HID16)
+            KLOG("mouse owner=%d switched to 16-bit HID X/Y mode (raw len=%u)\n", c->owner, (unsigned)raw_len);
+        else if (switched == KBM_MFMT_BOOT)
+            KLOG("mouse owner=%d switched back to boot mouse mode\n", c->owner);
+    }
+    int ok, active = 0, captured = -1, learn_layer = -1;
     char moved[64] = {0};
     pthread_mutex_lock(&g_lock);
     int layer_before = g_engine.layer;
@@ -758,6 +817,8 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
                                    : kbm_mouse(&g_engine, c->owner, buf, len, t_ns);
     if (g_engine.layer != layer_before) {
         g_rt.layer = g_engine.layer;
+        if (g_engine.auto_layer && g_engine.in_vehicle && !g_engine.pointer_mode)
+            learn_layer = g_engine.layer;
         KLOG("MODE -> %s (mode key%s)\n", layer_name(g_engine.layer), g_engine.pointer_mode ? ", pointer mode on" : "");
     }
     if (g_engine.ps_presses != g_ps_seen) {          /* PS key: game <-> PS5 menu (only if focus can't be read) */
@@ -782,6 +843,7 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
         }
     }
     pthread_mutex_unlock(&g_lock);
+    if (learn_layer >= 0) gta6_rawaim_learn_layer(learn_layer);
     if (!ok) return -1;
     if (kind != KBM_KIND_KEYBOARD && g_injection_enabled && g_raw_active && len >= 3) {
         gta6_rawaim_feed((int8_t)buf[1], (int8_t)buf[2],
@@ -866,7 +928,18 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
         ++g_mouse_since_take;
         active = buf[0] != 0 || buf[1] != 0 || buf[2] != 0;
         if (active && g_mouse_activity++ == 0) KLOG("mouse activity confirmed\n");
-        if (c->mouse_logged < 5) { ++c->mouse_logged; KLOG("mouse sample #%u (take %d) len=%u bytes=%02x %02x %02x %02x\n", c->mouse_logged, g_take_count, (unsigned)len, buf[0], buf[1], buf[2], len > 3 ? buf[3] : 0); }
+        if (c->mouse_logged < 5) {
+            ++c->mouse_logged;
+            if (mouse_converted && raw_len >= 8)
+                KLOG("mouse sample #%u (take %d) hid16 raw_len=%u raw=%02x %02x %02x %02x %02x %02x %02x %02x -> %02x %02x %02x %02x\n",
+                     c->mouse_logged, g_take_count, (unsigned)raw_len,
+                     raw_buf[0], raw_buf[1], raw_buf[2], raw_buf[3], raw_buf[4], raw_buf[5], raw_buf[6], raw_buf[7],
+                     buf[0], buf[1], buf[2], buf[3]);
+            else
+                KLOG("mouse sample #%u (take %d) len=%u bytes=%02x %02x %02x %02x\n",
+                     c->mouse_logged, g_take_count, (unsigned)raw_len,
+                     raw_buf[0], raw_len > 1 ? raw_buf[1] : 0, raw_len > 2 ? raw_buf[2] : 0, raw_len > 3 ? raw_buf[3] : 0);
+        }
     }
     if (!KBM_DIAG_ONLY && !g_activation_requested && g_keyboard_activity && g_mouse_activity) {
         pthread_mutex_lock(&g_lock);
@@ -916,6 +989,10 @@ static void *device_thread(void *arg) {
 
     memset(&ctx, 0, sizeof(ctx));
     ctx.owner = w->idx;
+    ctx.has_mouse = (l->mouse_ep >= 0);
+    kbm_mouse_fmt_init(&ctx.mfmt, w->vid, w->pid);
+    if (ctx.mfmt.known)
+        KLOG("mouse %04x:%04x: known 16-bit HID X/Y receiver\n", w->vid, w->pid);
     KLOG("worker %d %s %04x:%04x%s keyboard=%d/0x%x mouse=%d/0x%x\n", w->idx, w->path, w->vid, w->pid,
          (w->vid == KBM_LOGITECH_VID && w->pid == KBM_LOGITECH_PID) ? " (Logitech receiver)" : "",
          l->keyboard_iface, l->keyboard_ep & 0xff, l->mouse_iface, l->mouse_ep & 0xff);
@@ -1592,6 +1669,7 @@ static void *watch_thread(void *unused) {
                                      "KBM: keyboard/mouse in control. F1 = DualSense"));
         }
         if (dirty) save_config();
+        gta6_rawaim_save_learned_if_dirty(KBM_GTA6_VEH_PATH);
         if ((tick % 30) == 0) update_ip();
         if ((tick % 5) == 0) refresh_autostart();
         snprintf(last, sizeof(last), "%s", tid);
@@ -1621,6 +1699,7 @@ static void *watch_thread(void *unused) {
         }
     }
     if (g_cfg_dirty) save_config();
+    gta6_rawaim_save_learned_if_dirty(KBM_GTA6_VEH_PATH);
     return NULL;
 }
 
@@ -1636,6 +1715,7 @@ int kbm_bridge_start(kbm_inject_cb inject, kbm_notify_cb notify) {
     g_rt.version = KBM_VERSION;
     g_rt.diag = KBM_DIAG_ONLY;
     load_config();
+    gta6_rawaim_load_learned(KBM_GTA6_VEH_PATH);
     {
         int id = -1;
         int rc = sceSystemServiceParamGetInt(KBM_SYS_PARAM_LANG, &id);
@@ -1724,10 +1804,10 @@ void kbm_bridge_set_vda(int created) {
     pthread_mutex_unlock(&g_lock);
 }
 void kbm_bridge_shutdown(void) {
+    g_stop_requested = 1;
     g_injection_enabled = 0;
     g_raw_active = 0;
     gta6_rawaim_shutdown();
-    g_stop_requested = 1;
     /* wait for the worker to tear down (and hand the receiver back) */
     for (int i = 0; i < 30; ++i) {
         pthread_mutex_lock(&g_lock);
@@ -1737,6 +1817,7 @@ void kbm_bridge_shutdown(void) {
         sleep_ns(100000000ull);
     }
     if (g_cfg_dirty) save_config();
+    gta6_rawaim_save_learned_if_dirty(KBM_GTA6_VEH_PATH);
     kbm_http_stop();
     g_running = 0;
 }
