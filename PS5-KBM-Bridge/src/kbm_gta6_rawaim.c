@@ -260,7 +260,7 @@ static const GameBuild BUILDS[] = {
       0x0d7b30ecull, 0x01140f8aull, 0x01140f95ull, 0x01141752ull, 0x08f6b640ull, 0x0e768850ull,
       FC_ORIG_1002, 1 },
     { "01.003.001", 0x04a5d113ull, 0x08eca000ull, 0x08ecb700ull, 0x0e6b5d30ull, 0x0dba3a00ull,
-      0x08ec9300ull, 0x08ecc000ull, 0x0ad0fd40ull, 0x0c1cull, 0ull, 0ull, 0ull, 0x01a8ee48ull,
+      0x08ec9300ull, 0x08ecc000ull, 0x0ad0fd40ull, 0x0c1cull, 0x0298ull, 0x09e28000ull, 0x0a34c000ull, 0x01a8ee48ull,
       0x0d6cef2cull, 0x00975168ull, 0x00975173ull, 0x0097592cull, 0x08ecb900ull, 0x0e684f60ull,
       FC_ORIG_1003, 0 },
 };
